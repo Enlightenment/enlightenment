@@ -35,6 +35,8 @@
 #include "e.h"
 
 #include <sys/mman.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 #include <assert.h>
 
@@ -43,6 +45,11 @@
 #ifndef DRM_FORMAT_MOD_LINEAR
 # define DRM_FORMAT_MOD_LINEAR 0
 #endif
+
+/* Defined in e_comp_wl.c, which is where the Evas_GL handle lives. Declared
+ * here rather than in a header for the same reason e_pixmap.c declares its two
+ * siblings that way: they are one wire between two files in the same binary. */
+extern Eina_Bool e_comp_wl_query_dmabuf_device(uint64_t *device);
 
 void
 linux_dmabuf_buffer_ref(struct linux_dmabuf_buffer *buffer)
@@ -478,10 +485,299 @@ linux_dmabuf_buffer_get_user_data(struct linux_dmabuf_buffer *buffer)
    return buffer->user_data;
 }
 
+
+/* ------------------------------------------------------- dmabuf feedback
+ *
+ * zwp_linux_dmabuf_v1 version 4 stops answering "what can you import" and
+ * starts answering "what should you allocate, and where". The format and
+ * modifier events are not merely superseded, they are forbidden from version 4
+ * on, so a client that binds v4 is told through feedback objects or not at all.
+ *
+ * The point of the change is the device. A client that renders on one GPU and
+ * hands the buffer to a compositor importing on another gets a copy through
+ * system memory on every frame, and before feedback there was no way for it to
+ * find out. main_device is how it finds out, which is why E declines to
+ * advertise v4 at all when it cannot name its own device - see
+ * linux_dmabuf_setup below.
+ *
+ * What E does not do is direct scan-out: nothing here ever puts a client
+ * buffer on a KMS plane. So there is exactly one tranche, targeting the main
+ * device, with no scanout flag - which is a complete and honest answer for a
+ * compositor that composites everything, not a stub. A second tranche would be
+ * a claim about hardware behaviour E has no way to make good on.
+ */
+
+/* Format table shared by every feedback object: a tightly packed array of
+ * {u32 format, u32 padding, u64 modifier}, 16 bytes an entry, in a memfd the
+ * clients map read-only.
+ *
+ * Built once. The protocol forbids mutating a table after sending it, so a
+ * table that could change would have to become a new fd and a fresh round of
+ * parameters to every client holding feedback. E's format list comes from the
+ * GL engine and does not change while the compositor runs, so the simple
+ * version is also the correct one - but the seals are what make that true
+ * rather than merely intended, and they are why the fd can be handed to
+ * untrusted clients at all.
+ *
+ * The fd stays open for as long as the compositor runs, and there is no
+ * function here to close it. That matches the global it belongs to - see
+ * linux_dmabuf_setup's own note that globals are only reaped when the
+ * wl_display is destroyed - and a teardown path nothing can reach would be
+ * dead code pretending to be tidiness. */
+typedef struct
+{
+   uint32_t format;
+   uint32_t padding;
+   uint64_t modifier;
+} Dmabuf_Table_Entry;
+
+static int dmabuf_table_fd = -1;
+static size_t dmabuf_table_size = 0;
+static uint16_t dmabuf_table_entries = 0;
+static uint64_t dmabuf_main_device = 0;
+
+/* Collect every format/modifier pair the GL engine will import, and seal it
+ * into a memfd. Returns false if there is nothing to say, which is a reason
+ * not to offer v4 rather than something to paper over. */
+static Eina_Bool
+_dmabuf_table_build(void)
+{
+   Eina_Array *entries;
+   Dmabuf_Table_Entry *e;
+   int *formats = NULL;
+   int num_formats = 0, i, j;
+   unsigned int n;
+   void *map;
+   int fd;
+
+   if (dmabuf_table_fd >= 0) return EINA_TRUE;
+
+   if (!e_pixmap_dmabuf_formats_query(&formats, &num_formats)) return EINA_FALSE;
+   if (num_formats <= 0)
+     {
+        free(formats);
+        return EINA_FALSE;
+     }
+
+   entries = eina_array_new(64);
+   for (i = 0; i < num_formats; i++)
+     {
+        uint64_t *modifiers = NULL;
+        int num_modifiers = 0;
+
+        if (!e_pixmap_dmabuf_modifiers_query(formats[i], &modifiers, &num_modifiers))
+          num_modifiers = 0;
+
+        /* A format with no explicit modifiers is still usable - it means the
+         * layout is whatever the dmabuf itself carries. Say so with
+         * DRM_FORMAT_MOD_INVALID rather than dropping the format, which is
+         * what the version 3 path above does for the same case. */
+        if (num_modifiers == 0)
+          {
+             e = malloc(sizeof(*e));
+             if (e)
+               {
+                  e->format = (uint32_t)formats[i];
+                  e->padding = 0;
+                  e->modifier = DRM_FORMAT_MOD_INVALID;
+                  eina_array_push(entries, e);
+               }
+          }
+        for (j = 0; j < num_modifiers; j++)
+          {
+             e = malloc(sizeof(*e));
+             if (!e) continue;
+             e->format = (uint32_t)formats[i];
+             e->padding = 0;
+             e->modifier = modifiers[j];
+             eina_array_push(entries, e);
+          }
+        free(modifiers);
+     }
+   free(formats);
+
+   n = eina_array_count(entries);
+   /* tranche_formats indexes the table with 16-bit values, so a table that
+    * cannot be indexed is not a table. Nothing observed comes close, but
+    * truncating silently would be the kind of cap that reads as coverage. */
+   if ((n == 0) || (n > 65535))
+     {
+        if (n > 65535)
+          ERR("dmabuf: %u format/modifier pairs exceeds the 16-bit index the "
+              "protocol allows; not advertising feedback", n);
+        while (eina_array_count(entries)) free(eina_array_pop(entries));
+        eina_array_free(entries);
+        return EINA_FALSE;
+     }
+
+   fd = memfd_create("e-dmabuf-format-table", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+   if (fd < 0)
+     {
+        ERR("dmabuf: could not create the format table memfd: %m");
+        while (eina_array_count(entries)) free(eina_array_pop(entries));
+        eina_array_free(entries);
+        return EINA_FALSE;
+     }
+
+   dmabuf_table_size = (size_t)n * sizeof(Dmabuf_Table_Entry);
+   if (ftruncate(fd, dmabuf_table_size) < 0)
+     {
+        ERR("dmabuf: could not size the format table: %m");
+        close(fd);
+        while (eina_array_count(entries)) free(eina_array_pop(entries));
+        eina_array_free(entries);
+        dmabuf_table_size = 0;
+        return EINA_FALSE;
+     }
+
+   map = mmap(NULL, dmabuf_table_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+   if (map == MAP_FAILED)
+     {
+        ERR("dmabuf: could not map the format table: %m");
+        close(fd);
+        while (eina_array_count(entries)) free(eina_array_pop(entries));
+        eina_array_free(entries);
+        dmabuf_table_size = 0;
+        return EINA_FALSE;
+     }
+
+   for (i = 0; i < (int)n; i++)
+     {
+        e = eina_array_data_get(entries, i);
+        ((Dmabuf_Table_Entry *)map)[i] = *e;
+     }
+   munmap(map, dmabuf_table_size);
+
+   while (eina_array_count(entries)) free(eina_array_pop(entries));
+   eina_array_free(entries);
+
+   /* Sealed against every kind of change, because clients get this fd and the
+    * protocol promises them the contents will not move under their feet. */
+   if (fcntl(fd, F_ADD_SEALS,
+             F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) < 0)
+     {
+        ERR("dmabuf: could not seal the format table: %m");
+        close(fd);
+        dmabuf_table_size = 0;
+        return EINA_FALSE;
+     }
+
+   dmabuf_table_fd = fd;
+   dmabuf_table_entries = (uint16_t)n;
+   return EINA_TRUE;
+}
+
+/* Send one complete set of parameters. Order matters: everything, then
+ * tranches, then done - the client applies nothing until done arrives, which
+ * is what makes a change atomic. */
+static void
+_dmabuf_feedback_send(struct wl_resource *resource)
+{
+   struct wl_array device, indices;
+   uint64_t dev = dmabuf_main_device;
+   uint16_t *idx;
+   void *slot;
+   int i;
+
+   /* dev_t on the wire is an array of bytes, not an integer field: the
+    * protocol says so because dev_t's width is a platform matter. */
+   wl_array_init(&device);
+   slot = wl_array_add(&device, sizeof(dev));
+   if (!slot)
+     {
+        wl_array_release(&device);
+        return;
+     }
+   memcpy(slot, &dev, sizeof(dev));
+
+   zwp_linux_dmabuf_feedback_v1_send_format_table(resource, dmabuf_table_fd,
+                                                  dmabuf_table_size);
+   zwp_linux_dmabuf_feedback_v1_send_main_device(resource, &device);
+
+   /* The one tranche: the main device, no scanout, every format in the table.
+    * "All of them" is not laziness - E composites everything through the GL
+    * engine, so anything it can import is equally good, and inventing an order
+    * of preference would be inventing information. */
+   wl_array_init(&indices);
+   for (i = 0; i < (int)dmabuf_table_entries; i++)
+     {
+        idx = wl_array_add(&indices, sizeof(uint16_t));
+        if (!idx)
+          {
+             /* Half a tranche is worse than none: the client would allocate
+              * against a list that silently omits formats E can import. Say
+              * nothing at all rather than something partly true. */
+             ERR("dmabuf: out of memory building the tranche; sending no feedback");
+             wl_array_release(&indices);
+             wl_array_release(&device);
+             return;
+          }
+        *idx = (uint16_t)i;
+     }
+
+   zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(resource, &device);
+   zwp_linux_dmabuf_feedback_v1_send_tranche_flags(resource, 0);
+   zwp_linux_dmabuf_feedback_v1_send_tranche_formats(resource, &indices);
+   zwp_linux_dmabuf_feedback_v1_send_tranche_done(resource);
+
+   zwp_linux_dmabuf_feedback_v1_send_done(resource);
+
+   wl_array_release(&indices);
+   wl_array_release(&device);
+}
+
+static void
+_dmabuf_feedback_destroy(struct wl_client *client, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static const struct zwp_linux_dmabuf_feedback_v1_interface dmabuf_feedback_implementation =
+{
+   _dmabuf_feedback_destroy,
+};
+
+static void
+_dmabuf_feedback_create(struct wl_client *client, struct wl_resource *dmabuf_resource, uint32_t id)
+{
+   struct wl_resource *resource;
+
+   resource = wl_resource_create(client, &zwp_linux_dmabuf_feedback_v1_interface,
+                                 wl_resource_get_version(dmabuf_resource), id);
+   if (!resource)
+     {
+        wl_client_post_no_memory(client);
+        return;
+     }
+   wl_resource_set_implementation(resource, &dmabuf_feedback_implementation,
+                                  NULL, NULL);
+
+   _dmabuf_feedback_send(resource);
+}
+
+static void
+linux_dmabuf_get_default_feedback(struct wl_client *client, struct wl_resource *resource, uint32_t id)
+{
+   _dmabuf_feedback_create(client, resource, id);
+}
+
+/* Per-surface feedback exists so a compositor can tailor the answer to what it
+ * is doing with that particular surface - scanning it out, or compositing it
+ * on another GPU. E does neither, so the surface makes no difference and the
+ * answer is the default one. That is correct rather than incomplete: the
+ * protocol asks for the best available answer, not for a different one. */
+static void
+linux_dmabuf_get_surface_feedback(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *surface EINA_UNUSED)
+{
+   _dmabuf_feedback_create(client, resource, id);
+}
+
 static const struct zwp_linux_dmabuf_v1_interface linux_dmabuf_implementation =
 {
    linux_dmabuf_destroy,
-   linux_dmabuf_create_params
+   linux_dmabuf_create_params,
+   linux_dmabuf_get_default_feedback,
+   linux_dmabuf_get_surface_feedback
 };
 
 static void
@@ -505,6 +801,15 @@ bind_linux_dmabuf(struct wl_client *client, void *data, uint32_t version, uint32
 
    wl_resource_set_implementation(resource, &linux_dmabuf_implementation,
                                   compositor, NULL);
+
+   /* From version 4 the format and modifier events are not deprecated in the
+    * usual sense of "still sent, please stop reading them" - the protocol says
+    * they must not be sent at all, and a client on 4 or later learns what it
+    * can allocate through feedback instead. Sending both would have a
+    * conforming client counting the same formats twice from two sources that
+    * are not required to agree. */
+   if (version >= ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK_SINCE_VERSION)
+     return;
 
    /*
     * Use EGL_EXT_image_dma_buf_import_modifiers to query and advertise
@@ -561,7 +866,30 @@ bind_linux_dmabuf(struct wl_client *client, void *data, uint32_t version, uint32
 EINTERN int
 linux_dmabuf_setup(struct wl_display *display)
 {
-   if (!wl_global_create(display, &zwp_linux_dmabuf_v1_interface, 3,
+   int version = 3;
+
+   /* Version 4 is offered only if both halves of a feedback answer can be
+    * had: the device E imports on, and a format table to point at. Neither is
+    * something to guess.
+    *
+    * The device especially. A client takes main_device, resolves it to a real
+    * DRM node and allocates there - it does not merely compare the number - so
+    * naming the wrong node sends the client to the wrong GPU and reinstates
+    * the very copy through system memory that feedback exists to remove. On a
+    * single-GPU machine any plausible guess is right, which is exactly what
+    * makes guessing tempting and wrong: it would be correct everywhere it does
+    * not matter and wrong in the one case the protocol was written for.
+    *
+    * Staying at 3 is not a degraded mode. Version 3 is what E has always
+    * advertised, it is what Brave runs on today, and a client that gets it is
+    * no worse off than it was. */
+   if (e_comp_wl_query_dmabuf_device(&dmabuf_main_device) &&
+       dmabuf_main_device && _dmabuf_table_build())
+     version = 4;
+   else
+     dmabuf_main_device = 0;
+
+   if (!wl_global_create(display, &zwp_linux_dmabuf_v1_interface, version,
                          NULL, bind_linux_dmabuf))
      return -1;
 

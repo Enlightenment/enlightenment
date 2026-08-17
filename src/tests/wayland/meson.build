@@ -42,6 +42,7 @@ foreach p: [
   '@0@/unstable/text-input/text-input-unstable-v3.xml'.format(dir_wayland_protocols),
   '../../protocol/input-method-unstable-v2.xml',
   '../../protocol/virtual-keyboard-unstable-v1.xml',
+  '@0@/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml'.format(dir_wayland_protocols),
 ]
   test_proto_src += gen_scanner_client.process(p)
   test_proto_src += gen_scanner_impl.process(p)
@@ -117,6 +118,7 @@ wl_protocol_tests = [
   ['client-iconify', 'test_client_iconify.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '4'}],
   ['format-alpha', 'test_format_alpha.c'],
+  ['dmabuf-feedback', 'test_dmabuf_feedback.c'],
 ]
 
 tk_src = files('e_wl_testkit.c')

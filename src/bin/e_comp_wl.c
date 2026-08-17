@@ -3800,6 +3800,32 @@ e_comp_wl_query_dmabuf_modifiers(int format, int max_modifiers, uint64_t *modifi
 #endif
 }
 
+/* The DRM node E imports dmabufs on, as a dev_t widened to a fixed size.
+ *
+ * This is what zwp_linux_dmabuf_v1 version 4 calls the main device, and it is
+ * the one number that made v4 impossible to implement until EFL grew a way to
+ * ask for it. Only Evas can answer: the EGLDisplay lives inside the GL engine,
+ * and the device is two EGL queries and a stat() away from there.
+ *
+ * Failure here is ordinary rather than exceptional - there is no EGL under the
+ * software engine or under GLX, and a driver need not implement
+ * EGL_EXT_device_query. Every such case must come back false so the caller
+ * keeps to version 3 instead of advertising feedback it would have to invent.
+ * A wrong device is worse than no device: the client resolves it and allocates
+ * there. */
+Eina_Bool
+e_comp_wl_query_dmabuf_device(uint64_t *device)
+{
+   *device = 0;
+#if EVAS_GL_API_VERSION >= 8
+   if (!e_comp_wl->wl.glapi) return EINA_FALSE;
+   if (!e_comp_wl->wl.glapi->evasglQueryDrmDevice) return EINA_FALSE;
+   return e_comp_wl->wl.glapi->evasglQueryDrmDevice(e_comp_wl->wl.gl, device);
+#else
+   return EINA_FALSE;
+#endif
+}
+
 static void
 _e_comp_wl_gl_init(void)
 {
