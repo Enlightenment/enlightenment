@@ -8820,7 +8820,7 @@ msgstr "詳細な時刻と日付を表示する"
 
 #: src/modules/fileman/e_mod_config.c:403
 msgid "Open Dirs In Place"
-msgstr "開くウィンドウは変えない"
+msgstr "ディレクトリをその場で開く"
 
 #: src/modules/fileman/e_mod_config.c:406
 msgid "Use Single Click"
@@ -8837,7 +8837,7 @@ msgstr "代替選択修飾子を使用する"
 #: src/modules/fileman/e_mod_config.c:418
 #, fuzzy
 msgid "Allow Navigation On Desktop"
-msgstr "デスクトップにデバイスアイコンを表示"
+msgstr "デスクトップでの操作を許可する"
 
 #: src/modules/fileman/e_mod_config.c:422
 msgid "Max File Size For Thumbnailing"
@@ -9765,9 +9765,8 @@ msgid "Disable Startup Tutorial"
 msgstr "スタートアップのチュートリアルを無効にする"
 
 #: src/modules/quickaccess/e_mod_config.c:286
-#, fuzzy
 msgid "Entries"
-msgstr "テキストフィールド"
+msgstr "エントリ"
 
 #: src/modules/quickaccess/e_mod_config.c:337
 msgid "Hide Instead Of Raising"
