@@ -1,4 +1,5 @@
 #include "e.h"
+#include "e_start_link.h"
 #ifdef __linux__
 # include <sys/prctl.h>
 #endif
@@ -417,6 +418,7 @@ main(int argc, char **argv)
    _e_main_shutdown_push(ecore_shutdown);
 
    e_watchdog_begin();
+   e_start_link_init();
 
    TS("E Comp Canvas Intercept Init");
    e_comp_canvas_intercept();
@@ -1184,6 +1186,7 @@ main(int argc, char **argv)
    e_comp_internal_save();
 
    e_watchdog_end();
+   e_start_link_shutdown();
 
    _e_main_shutdown(0);
 

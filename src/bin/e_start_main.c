@@ -9,6 +9,8 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <poll.h>
+#include <sys/socket.h>
 #ifdef HAVE_PRCTL
 # include <sys/prctl.h>
 #elif defined(HAVE_PROCCTL)
@@ -43,6 +45,8 @@
 # endif
 
 #include <Eina.h>
+
+#include "e_start_proto.h"
 
 #ifdef HAVE_CLOCK_GETTIME
 # include <time.h>
@@ -112,6 +116,12 @@ _tim(void)
 #endif
 
 static Eina_Bool stop_ptrace = EINA_FALSE;
+// our end of the socketpair to the running enlightenment, -1 if none
+static int _link_fd = -1;
+// self-pipe: signal handlers write a byte so poll() wakes up
+static int _wake_pipe[2] = { -1, -1 };
+// set by SIGUSR1: tell the wait loop to return EINTR once so we detach
+static volatile sig_atomic_t _detach_pending = 0;
 
 static void  env_set(const char *var, const char *val);
 E_API int    prefix_determine(char *argv0);
@@ -244,6 +254,17 @@ _env_path_append(const char *env, const char *path)
      }
 }
 
+// wake poll() from a signal handler. a full pipe is fine: already awake
+static void
+_e_start_wake(void)
+{
+   int err = errno;
+   char c = 0;
+
+   if (write(_wake_pipe[1], &c, 1) < 0) { /* full is fine */ }
+   errno = err;
+}
+
 static void
 _sigusr1(int x EINA_UNUSED, siginfo_t *info EINA_UNUSED, void *data EINA_UNUSED)
 {
@@ -251,6 +272,9 @@ _sigusr1(int x EINA_UNUSED, siginfo_t *info EINA_UNUSED, void *data EINA_UNUSED)
 
    // release ptrace
    stop_ptrace = EINA_TRUE;
+   _detach_pending = 1;
+   // wake poll() even if we were not blocked in it yet
+   _e_start_wake();
 
    action.sa_sigaction = _sigusr1;
    action.sa_flags = SA_RESETHAND;
@@ -258,30 +282,108 @@ _sigusr1(int x EINA_UNUSED, siginfo_t *info EINA_UNUSED, void *data EINA_UNUSED)
    sigaction(SIGUSR1, &action, NULL);
 }
 
+// SIGUSR2/SIGHUP used to carry the desklock state from enlightenment. they
+// now come over the socketpair, but keep surviving them as we always did.
+// a handler (not SIG_IGN) so execve resets it for enlightenment.
 static void
-_sigusr2(int x EINA_UNUSED, siginfo_t *info EINA_UNUSED, void *data EINA_UNUSED)
+_sig_nop(int x EINA_UNUSED)
 {
-   struct sigaction action;
-
-   putenv("E_DESKLOCK_LOCKED=locked");
-
-   action.sa_sigaction = _sigusr2;
-   action.sa_flags = SA_RESETHAND;
-   sigemptyset(&action.sa_mask);
-   sigaction(SIGUSR2, &action, NULL);
 }
 
 static void
-_sighup(int x EINA_UNUSED, siginfo_t *info EINA_UNUSED, void *data EINA_UNUSED)
+_sigchld(int x EINA_UNUSED)
 {
-   struct sigaction action;
+   _e_start_wake();
+}
 
-   putenv("E_DESKLOCK_LOCKED=no");
+static void
+_e_start_link_msg(unsigned char msg)
+{
+   switch (msg)
+     {
+      case E_START_MSG_DESKLOCK_ON:
+        putenv("E_DESKLOCK_LOCKED=locked");
+        break;
+      case E_START_MSG_DESKLOCK_OFF:
+        putenv("E_DESKLOCK_LOCKED=no");
+        break;
+      default: // from a newer enlightenment: ignore
+        break;
+     }
+}
 
-   action.sa_sigaction = _sighup;
-   action.sa_flags = SA_RESETHAND;
-   sigemptyset(&action.sa_mask);
-   sigaction(SIGHUP, &action, NULL);
+static void
+_e_start_link_close(void)
+{
+   if (_link_fd < 0) return;
+   close(_link_fd);
+   _link_fd = -1;
+}
+
+static void
+_e_start_link_read(void)
+{
+   unsigned char msg;
+   ssize_t r;
+
+   while ((r = recv(_link_fd, &msg, 1, MSG_DONTWAIT)) == 1)
+     _e_start_link_msg(msg);
+   // 0: enlightenment closed its end
+   if ((r == 0) ||
+       ((errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR)))
+     _e_start_link_close();
+}
+
+// a fresh link for each enlightenment we fork, so nothing a previous one
+// queued can be mistaken for the new one. returns the fd for the child or
+// -1 (enlightenment then just runs without a link)
+static int
+_e_start_link_new(void)
+{
+   int sv[2];
+
+   _e_start_link_close();
+   if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) < 0)
+     {
+        L("Enlightenment: no link to enlightenment: %s", strerror(errno));
+        return -1;
+     }
+   fcntl(sv[0], F_SETFD, FD_CLOEXEC);
+   fcntl(sv[0], F_SETFL, O_NONBLOCK);
+   _link_fd = sv[0];
+   return sv[1];
+}
+
+// wait for a child to change state while serving the link. returns like
+// waitpid(), or -1/EINTR once per SIGUSR1 so the caller detaches ptrace
+static pid_t
+_e_start_wait(int *status)
+{
+   struct pollfd pfd[2];
+   char buf[64];
+
+   for (;;)
+     {
+        pid_t pid = waitpid(-1, status, WNOHANG);
+
+        // e queued anything it sent before it stopped/died: take it first
+        if ((pid > 0) && (_link_fd >= 0)) _e_start_link_read();
+        if (pid) return pid;
+        if (_detach_pending)
+          {
+             _detach_pending = 0;
+             errno = EINTR;
+             return -1;
+          }
+        pfd[0].fd = _wake_pipe[0];
+        pfd[1].fd = _link_fd; // -1 is ignored by poll()
+        pfd[0].events = pfd[1].events = POLLIN;
+        pfd[0].revents = pfd[1].revents = 0;
+        if ((poll(pfd, 2, -1) < 0) && (errno != EINTR)) return -1;
+        if (pfd[0].revents)
+          while (read(_wake_pipe[0], buf, sizeof(buf)) > 0);
+        if (pfd[1].revents) _e_start_link_read();
+     }
 }
 
 static void
@@ -570,8 +672,28 @@ main(int argc, char **argv)
    Eina_Bool vgd = EINA_FALSE;
    unsigned int provided_eina_version, required_eina_version;
 
+   // a display manager may start us with stdio closed: keep 0-2 taken so
+   // our pipes and sockets never land there (stderr is our log)
+   do
+     {
+        i = open("/dev/null", O_RDWR);
+     }
+   while ((i >= 0) && (i <= 2));
+   if (i > 2) close(i);
+
    L("=========== Enlightenment_start ===============");
    unsetenv("NOTIFY_SOCKET");
+
+   if (pipe(_wake_pipe) < 0)
+     {
+        L("Enlightenment: cannot create wake pipe");
+        exit(1);
+     }
+   for (i = 0; i < 2; i++)
+     {
+        fcntl(_wake_pipe[i], F_SETFD, FD_CLOEXEC);
+        fcntl(_wake_pipe[i], F_SETFL, O_NONBLOCK);
+     }
 
    /* Setup USR1 to detach from the child process and let it get gdb by advanced users */
    action.sa_sigaction = _sigusr1;
@@ -579,17 +701,18 @@ main(int argc, char **argv)
    sigemptyset(&action.sa_mask);
    sigaction(SIGUSR1, &action, NULL);
 
-   /* Setup USR2 to go into "lock down" mode */
-   action.sa_sigaction = _sigusr2;
-   action.sa_flags = SA_RESETHAND;
+   action.sa_handler = _sig_nop;
+   action.sa_flags = 0;
    sigemptyset(&action.sa_mask);
    sigaction(SIGUSR2, &action, NULL);
-
-   /* Setup HUP to go exit "lock down" mode */
-   action.sa_sigaction = _sighup;
-   action.sa_flags = SA_RESETHAND;
-   sigemptyset(&action.sa_mask);
    sigaction(SIGHUP, &action, NULL);
+
+   action.sa_handler = _sigchld;
+   // no SA_NOCLDSTOP: ptrace stops must wake us too. SA_RESTART so the
+   // blocking waitpid() in _e_ptrace_attach() is not cut short by SIGCHLD
+   action.sa_flags = SA_RESTART;
+   sigemptyset(&action.sa_mask);
+   sigaction(SIGCHLD, &action, NULL);
 
    eina_init();
 
@@ -776,23 +899,32 @@ main(int argc, char **argv)
    while (restart)
      {
         pid_t result;
-        int status, back;
+        int status, back, link_child_fd;
         Eina_Bool done = EINA_FALSE;
         Eina_Bool remember_sigill = EINA_FALSE;
         Eina_Bool remember_sigusr1 = EINA_FALSE;
 
         stop_ptrace = EINA_FALSE;
+        _detach_pending = 0;
 
+        link_child_fd = _e_start_link_new();
         child = fork();
 
+        if (child == 0)
+          { // we are in the child fork - so exec
+             if (link_child_fd >= 0)
+               {
+                  char fdbuf[16];
+
+                  snprintf(fdbuf, sizeof(fdbuf), "%i", link_child_fd);
+                  env_set(E_START_FD_ENV, fdbuf);
+               }
+             return _e_start_child(home, args, really_know, !vgd);
+          }
+        if (link_child_fd >= 0) close(link_child_fd);
         if (child < 0)
           {
              ret = -1;
-             break;
-          }
-        else if (child == 0)
-          { // we are in the child fork - so exec
-             ret = _e_start_child(home, args, really_know, !vgd);
              break;
           }
 
@@ -806,9 +938,8 @@ not_done:
 #ifdef HAVE_MALLOC_TRIM
         malloc_trim(0);
 #endif
-        result = waitpid(child, &status, WNOHANG);
         /* Wait for E */
-        if (!result) result = waitpid(-1, &status, 0);
+        result = _e_start_wait(&status);
 
         if (result == child)
           {

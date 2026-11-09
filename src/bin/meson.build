@@ -181,6 +181,7 @@ src = [
   'e_slider.c',
   'e_slidesel.c',
   'e_spectrum.c',
+  'e_start_link.c',
   'e_startup.c',
   'e_state.c',
   'e_sys.c',

@@ -1,4 +1,5 @@
 #include "e.h"
+#include "e_start_link.h"
 
 /**************************** private data ******************************/
 
@@ -338,7 +339,7 @@ _desklock_show_internal(Eina_Bool suspend)
    ev->suspend = suspend;
    ecore_event_add(E_EVENT_DESKLOCK, ev, NULL, NULL);
 
-   if (getenv("E_START_MANAGER")) kill(getppid(), SIGUSR2);
+   e_start_link_send(E_START_MSG_DESKLOCK_ON);
    _e_desklock_state = EINA_TRUE;
    e_sys_locked_set(_e_desklock_state);
    e_bindings_disabled_set(1);
@@ -430,7 +431,7 @@ _desklock_hide_internal(void)
         current_iface = NULL;
      }
 
-   if (getenv("E_START_MANAGER")) kill(getppid(), SIGHUP);
+   e_start_link_send(E_START_MSG_DESKLOCK_OFF);
 
    e_pointer_reset(e_comp->pointer);
 }
