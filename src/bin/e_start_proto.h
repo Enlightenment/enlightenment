@@ -10,6 +10,7 @@
 #define E_START_MSG_DESKLOCK_OFF 2 /* desklock is gone */
 
 #define E_START_MSG_PING         3 /* main loop heartbeat */
+#define E_START_MSG_READY        4 /* main loop up, first frame rendered, idle */
 #define E_START_MSG_STOPPING     5 /* main loop left: shutting down */
 
 /* e pings every INTERVAL s from its main loop; silence for TIMEOUT s (at

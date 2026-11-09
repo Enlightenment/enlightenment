@@ -8,5 +8,6 @@
 EINTERN void e_start_link_init(void);
 EINTERN void e_start_link_shutdown(void);
 EINTERN void e_start_link_send(unsigned char msg);
+EINTERN void e_start_link_ready_arm(void);
 
 #endif

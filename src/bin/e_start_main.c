@@ -342,7 +342,7 @@ _e_start_link_msg(unsigned char msg)
       case E_START_MSG_DESKLOCK_OFF:
         putenv("E_DESKLOCK_LOCKED=no");
         break;
-      default: // PING, or from a newer enlightenment
+      default: // PING, READY, or from a newer enlightenment
         break;
      }
 }

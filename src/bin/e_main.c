@@ -1153,6 +1153,8 @@ main(int argc, char **argv)
 
    starting = EINA_FALSE;
    inloop = EINA_TRUE;
+   // tell enlightenment_start once a frame is out and we are idle
+   e_start_link_ready_arm();
 
    e_util_env_set("E_RESTART", "1");
 

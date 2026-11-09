@@ -10,6 +10,7 @@
 
 static int _link_fd = -1;
 static Ecore_Timer *_ping_timer = NULL;
+static Ecore_Idler *_ready_idler = NULL;
 
 // only runs while the main loop does, so a hung loop stops the pings
 static Eina_Bool
@@ -17,6 +18,33 @@ _e_start_link_cb_ping(void *data EINA_UNUSED)
 {
    e_start_link_send(E_START_MSG_PING);
    return ECORE_CALLBACK_RENEW;
+}
+
+static Eina_Bool
+_e_start_link_cb_ready_idle(void *data EINA_UNUSED)
+{
+   _ready_idler = NULL;
+   e_start_link_send(E_START_MSG_READY);
+   return ECORE_CALLBACK_CANCEL;
+}
+
+// a frame got rendered: report ready once we then go idle
+static void
+_e_start_link_cb_render_post(void *data EINA_UNUSED, Evas *e, void *event_info EINA_UNUSED)
+{
+   evas_event_callback_del_full(e, EVAS_CALLBACK_RENDER_POST,
+                                _e_start_link_cb_render_post, NULL);
+   _ready_idler = ecore_idler_add(_e_start_link_cb_ready_idle, NULL);
+}
+
+EINTERN void
+e_start_link_ready_arm(void)
+{
+   if (_link_fd < 0) return;
+   evas_event_callback_add(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                           _e_start_link_cb_render_post, NULL);
+   // make sure there is a frame to wait for
+   e_comp_render_queue();
 }
 
 EINTERN void
@@ -39,6 +67,9 @@ EINTERN void
 e_start_link_shutdown(void)
 {
    E_FREE_FUNC(_ping_timer, ecore_timer_del);
+   E_FREE_FUNC(_ready_idler, ecore_idler_del);
+   evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                _e_start_link_cb_render_post, NULL);
    // the saves after the main loop are not watched
    e_start_link_send(E_START_MSG_STOPPING);
    if (_link_fd >= 0) close(_link_fd);
