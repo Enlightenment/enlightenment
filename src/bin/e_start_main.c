@@ -319,7 +319,8 @@ _e_ptrace_attach(int child, int *status, Eina_Bool really_know)
    int result = 0;
 
 #ifdef HAVE_SYS_PTRACE_H
-   if (really_know) return waitpid(child, status, 0);
+   // not tracing: the main wait loop reaps it, as with -valgrind
+   if (really_know) return 0;
 
    ptrace(PT_ATTACH, child, NULL, 0);
    result = waitpid(child, status, 0);
