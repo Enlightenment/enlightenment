@@ -475,9 +475,9 @@ executable('enlightenment_imc',
           )
 
 executable('enlightenment_start',
-           [ 'e_start_main.c' ],
+           [ 'e_start_main.c', 'e_start_systemd.c' ],
            include_directories: include_directories('../..'),
-           dependencies       : dep_eina,
+           dependencies       : [ dep_eina, dep_dl ],
            install_dir        : dir_bin,
            install            : true
           )

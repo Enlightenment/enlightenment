@@ -47,6 +47,7 @@
 #include <Eina.h>
 
 #include "e_start_proto.h"
+#include "e_start_systemd.h"
 
 #ifdef HAVE_CLOCK_GETTIME
 # include <time.h>
@@ -122,6 +123,8 @@ static int _link_fd = -1;
 static int _wake_pipe[2] = { -1, -1 };
 // set by SIGUSR1: tell the wait loop to return EINTR once so we detach
 static volatile sig_atomic_t _detach_pending = 0;
+// set by SIGTERM/SIGINT when we own the session target: leave and stop it
+static volatile sig_atomic_t _term_sig = 0;
 // when enlightenment counts as hung (_tim() time), 0.0 when not watching
 static double _wd_deadline = 0.0;
 
@@ -299,6 +302,13 @@ _sigchld(int x EINA_UNUSED)
 }
 
 static void
+_sigterm(int sig)
+{
+   _term_sig = sig;
+   _e_start_wake();
+}
+
+static void
 _e_start_wd_fire(pid_t child)
 {
    const char *eh = getenv("E_HOME"), *h = getenv("HOME");
@@ -342,7 +352,10 @@ _e_start_link_msg(unsigned char msg)
       case E_START_MSG_DESKLOCK_OFF:
         putenv("E_DESKLOCK_LOCKED=no");
         break;
-      default: // PING, READY, or from a newer enlightenment
+      case E_START_MSG_READY:
+        if (!_term_sig) e_start_systemd_ready();
+        break;
+      default: // PING, or from a newer enlightenment
         break;
      }
 }
@@ -392,7 +405,7 @@ _e_start_link_new(void)
 }
 
 // wait for a child to change state while serving the link. returns like
-// waitpid(), or -1/EINTR once per SIGUSR1 so the caller detaches ptrace
+// waitpid(), or -1/EINTR once per SIGUSR1 (to detach) and on SIGTERM
 static pid_t
 _e_start_wait(pid_t child, int *status)
 {
@@ -407,8 +420,8 @@ _e_start_wait(pid_t child, int *status)
         // e queued anything it sent before it stopped/died: take it first
         if ((pid > 0) && (_link_fd >= 0)) _e_start_link_read();
         if (pid) return pid;
-        if (_detach_pending)
-          {
+        if ((_detach_pending) || (_term_sig))
+          { // _term_sig stays set: the caller leaves its loop on it
              _detach_pending = 0;
              errno = EINTR;
              return -1;
@@ -722,6 +735,7 @@ main(int argc, char **argv)
    Eina_Bool restart = EINA_TRUE;
    Eina_Bool vgd = EINA_FALSE;
    unsigned int provided_eina_version, required_eina_version;
+   int sd;
 
    // a display manager may start us with stdio closed: keep 0-2 taken so
    // our pipes and sockets never land there (stderr is our log)
@@ -946,8 +960,20 @@ main(int argc, char **argv)
      }
 
 
+   sd = e_start_systemd_init();
+   L("Enlightenment: systemd session target: %s",
+     sd ? "managed" : "not managed");
+   if (sd)
+     { // a killed enlightenment_start must still stop the session target
+        action.sa_handler = _sigterm;
+        action.sa_flags = SA_RESTART;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGTERM, &action, NULL);
+        sigaction(SIGINT, &action, NULL);
+     }
+
    /* Now looping until */
-   while (restart)
+   while ((restart) && (!_term_sig))
      {
         pid_t result;
         int status, back, link_child_fd;
@@ -969,6 +995,11 @@ main(int argc, char **argv)
 
                   snprintf(fdbuf, sizeof(fdbuf), "%i", link_child_fd);
                   env_set(E_START_FD_ENV, fdbuf);
+               }
+             if (sd)
+               { // only if we installed handlers: an inherited SIG_IGN stays
+                  signal(SIGTERM, SIG_DFL);
+                  signal(SIGINT, SIG_DFL);
                }
              return _e_start_child(home, args, really_know, !vgd);
           }
@@ -1094,7 +1125,13 @@ not_done:
                   _e_ptrace_detach(child, 0, really_know);
                }
           }
-        if (!done) goto not_done;
+        if ((!done) && (!_term_sig)) goto not_done;
+     }
+   e_start_systemd_shutdown();
+   if (_term_sig)
+     { // die of it as we would have without the handler
+        signal(_term_sig, SIG_DFL);
+        raise(_term_sig);
      }
    return ret;
 }

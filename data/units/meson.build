@@ -6,4 +6,7 @@ if get_option('systemd') == true
                  install_dir  : systemd_unitdir,
                  configuration: unit_config
                 )
+  install_data('enlightenment-session.target',
+               install_dir: systemd_unitdir
+              )
 endif
