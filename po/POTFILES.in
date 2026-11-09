@@ -302,8 +302,6 @@ src/bin/e_util_suid.h
 src/bin/e_video.c
 src/bin/e_video.h
 src/bin/e_wallpaper_gen_main.c
-src/bin/e_watchdog.c
-src/bin/e_watchdog.h
 src/bin/e_widget_aspect.c
 src/bin/e_widget_aspect.h
 src/bin/e_widget_bgpreview.c

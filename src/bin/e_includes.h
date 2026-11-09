@@ -158,7 +158,6 @@
 # include "e_comp_x_devices.h"
 # include "e_comp_x_randr.h"
 #endif
-#include "e_watchdog.h"
 #include "e_gesture.h"
 #include "e_sound.h"
 #include "e_graph.h"

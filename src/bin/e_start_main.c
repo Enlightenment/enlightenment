@@ -122,6 +122,8 @@ static int _link_fd = -1;
 static int _wake_pipe[2] = { -1, -1 };
 // set by SIGUSR1: tell the wait loop to return EINTR once so we detach
 static volatile sig_atomic_t _detach_pending = 0;
+// when enlightenment counts as hung (_tim() time), 0.0 when not watching
+static double _wd_deadline = 0.0;
 
 static void  env_set(const char *var, const char *val);
 E_API int    prefix_determine(char *argv0);
@@ -297,17 +299,50 @@ _sigchld(int x EINA_UNUSED)
 }
 
 static void
+_e_start_wd_fire(pid_t child)
+{
+   const char *eh = getenv("E_HOME"), *h = getenv("HOME");
+   char path[PATH_MAX];
+
+   _wd_deadline = 0.0;
+   L("WD: Enlightenment main loop hung. No message for too long");
+   // same rules as e_user_dir_get()
+   if (eh) snprintf(path, sizeof(path), "%s/e/watchdog-crash", eh);
+   else snprintf(path, sizeof(path), "%s/.e/e/watchdog-crash", h ? h : "");
+   if (!access(path, F_OK))
+     {
+        L("WD: Forcing a SEGV crash to get a backtrace - see ~/.e-crashdump.txt");
+        kill(child, SIGSEGV);
+     }
+   else
+     {
+        L("WD: Killing Enlightenment allowing it to be restarted to un-block");
+        // restart like the old in-process watchdog's exit 121
+        putenv("E_RESTART_OK=1");
+        kill(child, SIGKILL);
+     }
+}
+
+static void
 _e_start_link_msg(unsigned char msg)
 {
+   double d = _tim() + E_START_PING_TIMEOUT;
+
+   // any message proves the main loop runs. never shorten: a message during
+   // init must not cut the startup budget
+   if ((_wd_deadline > 0.0) && (d > _wd_deadline)) _wd_deadline = d;
    switch (msg)
      {
+      case E_START_MSG_STOPPING:
+        _wd_deadline = 0.0;
+        break;
       case E_START_MSG_DESKLOCK_ON:
         putenv("E_DESKLOCK_LOCKED=locked");
         break;
       case E_START_MSG_DESKLOCK_OFF:
         putenv("E_DESKLOCK_LOCKED=no");
         break;
-      default: // from a newer enlightenment: ignore
+      default: // PING, or from a newer enlightenment
         break;
      }
 }
@@ -318,6 +353,8 @@ _e_start_link_close(void)
    if (_link_fd < 0) return;
    close(_link_fd);
    _link_fd = -1;
+   // no link means no pings: nothing left to watch
+   _wd_deadline = 0.0;
 }
 
 static void
@@ -357,13 +394,14 @@ _e_start_link_new(void)
 // wait for a child to change state while serving the link. returns like
 // waitpid(), or -1/EINTR once per SIGUSR1 so the caller detaches ptrace
 static pid_t
-_e_start_wait(int *status)
+_e_start_wait(pid_t child, int *status)
 {
    struct pollfd pfd[2];
    char buf[64];
 
    for (;;)
      {
+        int timeout = -1;
         pid_t pid = waitpid(-1, status, WNOHANG);
 
         // e queued anything it sent before it stopped/died: take it first
@@ -375,11 +413,24 @@ _e_start_wait(int *status)
              errno = EINTR;
              return -1;
           }
+        // every iteration, so SIGCHLD noise from a hung e cannot starve it.
+        // not while a developer has e (SIGUSR1)
+        if ((_wd_deadline > 0.0) && (!stop_ptrace))
+          {
+             double left = _wd_deadline - _tim();
+
+             if (left <= 0.0)
+               {
+                  _e_start_wd_fire(child);
+                  continue; // its death shows up in waitpid()
+               }
+             timeout = (int)(left * 1000.0) + 1;
+          }
         pfd[0].fd = _wake_pipe[0];
         pfd[1].fd = _link_fd; // -1 is ignored by poll()
         pfd[0].events = pfd[1].events = POLLIN;
         pfd[0].revents = pfd[1].revents = 0;
-        if ((poll(pfd, 2, -1) < 0) && (errno != EINTR)) return -1;
+        if ((poll(pfd, 2, timeout) < 0) && (errno != EINTR)) return -1;
         if (pfd[0].revents)
           while (read(_wake_pipe[0], buf, sizeof(buf)) > 0);
         if (pfd[1].revents) _e_start_link_read();
@@ -927,6 +978,8 @@ main(int argc, char **argv)
              ret = -1;
              break;
           }
+        if ((link_child_fd >= 0) && (!getenv("E_NO_WATCHDOG")))
+          _wd_deadline = _tim() + E_START_STARTUP_TIMEOUT;
 
         putenv("E_RESTART_OK=");
         /* in the parent - ptrace attach and continue */
@@ -939,7 +992,7 @@ not_done:
         malloc_trim(0);
 #endif
         /* Wait for E */
-        result = _e_start_wait(&status);
+        result = _e_start_wait(child, &status);
 
         if (result == child)
           {

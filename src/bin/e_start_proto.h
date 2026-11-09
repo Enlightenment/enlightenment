@@ -9,4 +9,13 @@
 #define E_START_MSG_DESKLOCK_ON  1 /* desklock is up */
 #define E_START_MSG_DESKLOCK_OFF 2 /* desklock is gone */
 
+#define E_START_MSG_PING         3 /* main loop heartbeat */
+#define E_START_MSG_STOPPING     5 /* main loop left: shutting down */
+
+/* e pings every INTERVAL s from its main loop; silence for TIMEOUT s (at
+ * least STARTUP s after the fork) means it hung */
+#define E_START_PING_INTERVAL    5
+#define E_START_PING_TIMEOUT     20
+#define E_START_STARTUP_TIMEOUT  60
+
 #endif

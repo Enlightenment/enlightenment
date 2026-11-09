@@ -417,7 +417,6 @@ main(int argc, char **argv)
    TS("Ecore Init Done");
    _e_main_shutdown_push(ecore_shutdown);
 
-   e_watchdog_begin();
    e_start_link_init();
 
    TS("E Comp Canvas Intercept Init");
@@ -1174,6 +1173,8 @@ main(int argc, char **argv)
    else
      CRI("FATAL: X Died. Connection gone. Abbreviated Shutdown\n");
    e_main_loop_running = EINA_FALSE;
+   // tell enlightenment_start right away: the saves below are not watched
+   e_start_link_shutdown();
 
    inloop = EINA_FALSE;
    stopping = EINA_TRUE;
@@ -1184,9 +1185,6 @@ main(int argc, char **argv)
    _e_main_desk_save();
    e_remember_internal_save();
    e_comp_internal_save();
-
-   e_watchdog_end();
-   e_start_link_shutdown();
 
    _e_main_shutdown(0);
 
