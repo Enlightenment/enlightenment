@@ -274,7 +274,7 @@ _sink_cb(pa_context *c EINA_UNUSED, const pa_sink_info *info, int eol,
              continue;
           }
 
-        port->available = !!info->ports[i]->available;
+        port->available = (info->ports[i]->available != PA_PORT_AVAILABLE_NO);
         port->name = eina_stringshare_add(info->ports[i]->name);
         port->description =  eina_stringshare_add(info->ports[i]->description);
         sink->base.ports = eina_list_append(sink->base.ports, port);
@@ -358,7 +358,7 @@ _sink_changed_cb(pa_context *c EINA_UNUSED, const pa_sink_info *info, int eol,
              continue;
           }
 
-        port->available = !!info->ports[i]->available;
+        port->available = (info->ports[i]->available != PA_PORT_AVAILABLE_NO);
         port->name = eina_stringshare_add(info->ports[i]->name);
         port->description =  eina_stringshare_add(info->ports[i]->description);
         sink->base.ports = eina_list_append(sink->base.ports, port);
