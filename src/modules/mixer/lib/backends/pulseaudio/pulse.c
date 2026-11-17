@@ -3,6 +3,18 @@
 
 #include <pulse/pulseaudio.h>
 
+/* Stop a level meter stream for good. Drop the read callback first: data
+ * still in flight would otherwise be delivered to its sink, sink input or
+ * source after that has been freed. pa_stream_disconnect() does not release
+ * the stream, so unref it as well. */
+static void
+_mon_stream_stop(pa_stream *st)
+{
+   pa_stream_set_read_callback(st, NULL, NULL);
+   pa_stream_disconnect(st);
+   pa_stream_unref(st);
+}
+
 #undef ERR
 #undef DBG
 #undef WRN
@@ -140,7 +152,7 @@ _sink_del(Sink *sink)
    eina_stringshare_del(sink->base.name);
    eina_stringshare_del(sink->pulse_name);
    eina_stringshare_del(sink->monitor_source_name);
-   if (sink->mon_stream) pa_stream_disconnect(sink->mon_stream);
+   if (sink->mon_stream) _mon_stream_stop(sink->mon_stream);
    free(sink);
 }
 
@@ -156,7 +168,7 @@ _sink_input_del(Sink_Input *input)
    free(input->base.volume.channel_names);
    eina_stringshare_del(input->base.name);
    eina_stringshare_del(input->base.icon);
-   if (input->mon_stream) pa_stream_disconnect(input->mon_stream);
+   if (input->mon_stream) _mon_stream_stop(input->mon_stream);
    free(input);
 }
 
@@ -172,6 +184,7 @@ _source_del(Source *source)
    free(source->base.volume.channel_names);
    eina_stringshare_del(source->base.name);
    eina_stringshare_del(source->pulse_name);
+   if (source->mon_stream) _mon_stream_stop(source->mon_stream);
    free(source);
 }
 
@@ -1963,7 +1976,7 @@ _sink_monitor_end(Sink *s)
 {
    if (s->mon_stream)
      {
-        if (s->mon_stream) pa_stream_disconnect(s->mon_stream);
+        if (s->mon_stream) _mon_stream_stop(s->mon_stream);
         s->mon_stream = NULL;
      }
 }
@@ -2053,7 +2066,7 @@ _sink_input_monitor_end(Sink_Input *i)
 {
    if (i->mon_stream)
      {
-        if (i->mon_stream) pa_stream_disconnect(i->mon_stream);
+        if (i->mon_stream) _mon_stream_stop(i->mon_stream);
         i->mon_stream = NULL;
      }
 }
@@ -2128,7 +2141,7 @@ _source_monitor_end(Source *s)
 {
    if (s->mon_stream)
      {
-        if (s->mon_stream) pa_stream_disconnect(s->mon_stream);
+        if (s->mon_stream) _mon_stream_stop(s->mon_stream);
         s->mon_stream = NULL;
      }
 }
