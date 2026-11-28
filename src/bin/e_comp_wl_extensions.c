@@ -15,6 +15,7 @@
 #include "keyboard-shortcuts-inhibit-unstable-v1-server-protocol.h"
 #include "viewporter-server-protocol.h"
 #include "fractional-scale-v1-server-protocol.h"
+#include "single-pixel-buffer-v1-server-protocol.h"
 
 /* mutter uses 32, seems reasonable */
 #define HANDLE_LEN 32
@@ -1884,6 +1885,75 @@ _e_fractional_scale_cb_zone_set(void *data EINA_UNUSED, int type EINA_UNUSED, vo
    return ECORE_CALLBACK_RENEW;
 }
 
+/* wp_single_pixel_buffer_v1: a 1x1 wl_buffer of one colour, made by E
+ * and not shared with the client, which stretches it with a wp_viewport.
+ * Its user data is the pixel, premultiplied ARGB8888 like the shm buffers
+ * evas is given. */
+static void
+_e_single_pixel_buffer_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static const struct wl_buffer_interface _e_single_pixel_buffer_interface =
+{
+   _e_single_pixel_buffer_cb_destroy,
+};
+
+static void
+_e_single_pixel_buffer_cb_resource_destroy(struct wl_resource *resource)
+{
+   free(wl_resource_get_user_data(resource));
+}
+
+EINTERN Eina_Bool
+e_comp_wl_single_pixel_buffer_get(struct wl_resource *resource, uint32_t *pixel)
+{
+   if (!wl_resource_instance_of(resource, &wl_buffer_interface,
+                                &_e_single_pixel_buffer_interface))
+     return EINA_FALSE;
+   *pixel = *(uint32_t *)wl_resource_get_user_data(resource);
+   return EINA_TRUE;
+}
+
+static void
+_e_wp_single_pixel_buffer_manager_v1_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+/* Each channel spans the whole range of 32 bits: its top byte is the
+ * 8 bit value. */
+static void
+_e_wp_single_pixel_buffer_manager_v1_cb_create_u32_rgba_buffer(struct wl_client *client, struct wl_resource *resource, uint32_t id, uint32_t r, uint32_t g, uint32_t b, uint32_t a)
+{
+   struct wl_resource *res;
+   uint32_t *pixel;
+
+   pixel = malloc(sizeof(uint32_t));
+   if (!pixel)
+     {
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+   *pixel = ((a >> 24) << 24) | ((r >> 24) << 16) | ((g >> 24) << 8) | (b >> 24);
+   res = wl_resource_create(client, &wl_buffer_interface, 1, id);
+   if (!res)
+     {
+        free(pixel);
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+   wl_resource_set_implementation(res, &_e_single_pixel_buffer_interface, pixel,
+                                  _e_single_pixel_buffer_cb_resource_destroy);
+}
+
+static const struct wp_single_pixel_buffer_manager_v1_interface _e_wp_single_pixel_buffer_manager_v1_interface =
+{
+   _e_wp_single_pixel_buffer_manager_v1_cb_destroy,
+   _e_wp_single_pixel_buffer_manager_v1_cb_create_u32_rgba_buffer,
+};
+
 #define GLOBAL_BIND_CB(NAME, IFACE, ...) \
 static void \
 _e_comp_wl_##NAME##_cb_bind(struct wl_client *client, void *data EINA_UNUSED, uint32_t version, uint32_t id) \
@@ -1914,6 +1984,7 @@ GLOBAL_BIND_CB(zwp_idle_inhibit_manager_v1, zwp_idle_inhibit_manager_v1_interfac
 GLOBAL_BIND_CB(zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibit_manager_v1_interface)
 GLOBAL_BIND_CB(wp_viewporter, wp_viewporter_interface)
 GLOBAL_BIND_CB(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface)
+GLOBAL_BIND_CB(wp_single_pixel_buffer_manager_v1, wp_single_pixel_buffer_manager_v1_interface)
 GLOBAL_BIND_CB(wp_presentation, wp_presentation_interface,
      wp_presentation_send_clock_id(res, CLOCK_MONOTONIC);
 )
@@ -2024,6 +2095,7 @@ e_comp_wl_extensions_init(void)
    GLOBAL_CREATE_OR_RETURN(zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_viewporter, wp_viewporter_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface, 1);
+   GLOBAL_CREATE_OR_RETURN(wp_single_pixel_buffer_manager_v1, wp_single_pixel_buffer_manager_v1_interface, 1);
    if (!e_comp_wl_text_input_init()) return EINA_FALSE;
    e_comp_wl_privileges_init();
 

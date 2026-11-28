@@ -4006,6 +4006,7 @@ e_comp_wl_buffer_get(struct wl_resource *resource)
    struct wl_listener *listener;
    struct wl_shm_buffer *shmbuff;
    struct linux_dmabuf_buffer *dmabuf;
+   uint32_t pixel;
 
    listener =
      wl_resource_get_destroy_listener(resource, _e_comp_wl_buffer_cb_destroy);
@@ -4052,6 +4053,12 @@ e_comp_wl_buffer_get(struct wl_resource *resource)
      {
         buffer->w = dmabuf->attributes.width;
         buffer->h = dmabuf->attributes.height;
+     }
+   else if (e_comp_wl_single_pixel_buffer_get(resource, &pixel))
+     {
+        buffer->w = buffer->h = 1;
+        buffer->single_pixel = EINA_TRUE;
+        buffer->pixel = pixel;
      }
    else if (e_comp->gl)
      {

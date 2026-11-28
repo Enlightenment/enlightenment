@@ -626,6 +626,8 @@ e_pixmap_refresh(E_Pixmap *cp)
              format = wl_shm_buffer_get_format(buffer->shm_buffer);
            else if (buffer->dmabuf_buffer)
              format = buffer->dmabuf_buffer->attributes.format;
+           else if (buffer->single_pixel)
+             format = WL_SHM_FORMAT_ARGB8888;
            else if (e_comp_wl->wl.glapi)
              {
                 e_comp_wl->wl.glapi->evasglQueryWaylandBuffer
@@ -803,6 +805,7 @@ e_pixmap_is_pixels(E_Pixmap *cp)
         case E_PIXMAP_TYPE_WL:
           if (!cp->buffer) return EINA_TRUE;
           if (cp->buffer->shm_buffer) return EINA_TRUE;
+          if (cp->buffer->single_pixel) return EINA_TRUE;
           return EINA_FALSE;
 #endif
         default:
@@ -899,7 +902,7 @@ e_pixmap_native_surface_init(E_Pixmap *cp, Evas_Native_Surface *ns)
                }
              ret = EINA_TRUE;
           }
-        else if (!cp->buffer->shm_buffer)
+        else if ((!cp->buffer->shm_buffer) && (!cp->buffer->single_pixel))
           {
              ns->type = EVAS_NATIVE_SURFACE_WL;
              ns->data.wl.legacy_buffer = cp->buffer->resource;
@@ -1024,16 +1027,21 @@ e_pixmap_image_refresh(E_Pixmap *cp)
             */
            if (!cp->buffer) return EINA_FALSE;
 
-           if (!cp->buffer->shm_buffer) return EINA_TRUE;
+           if (cp->buffer->single_pixel)
+             cp->data = &cp->buffer->pixel;
+           else if (!cp->buffer->shm_buffer) return EINA_TRUE;
 
            cp->held_buffer = cp->buffer;
            if (!cp->held_buffer) return EINA_TRUE;
 
-           cp->held_buffer->pool =
-             wl_shm_buffer_ref_pool(cp->held_buffer->shm_buffer);
-           e_comp_wl_shm_guard_add(cp->held_buffer->pool, cp->held_buffer);
+           if (cp->held_buffer->shm_buffer)
+             {
+                cp->held_buffer->pool =
+                  wl_shm_buffer_ref_pool(cp->held_buffer->shm_buffer);
+                e_comp_wl_shm_guard_add(cp->held_buffer->pool, cp->held_buffer);
+                cp->data = wl_shm_buffer_get_data(cp->buffer->shm_buffer);
+             }
            cp->held_buffer->busy++;
-           cp->data = wl_shm_buffer_get_data(cp->buffer->shm_buffer);
            cp->held_buffer_destroy_listener.notify =
              _e_pixmap_cb_held_buffer_destroy;
 

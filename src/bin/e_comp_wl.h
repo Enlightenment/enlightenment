@@ -72,6 +72,10 @@ struct _E_Comp_Wl_Buffer
    int32_t w, h;
    uint32_t busy;
    Eina_Bool destroyed;
+   /* A wp_single_pixel_buffer_v1, made by E: 1x1, its premultiplied
+    * ARGB8888 pixel kept here for as long as E holds the buffer. */
+   Eina_Bool single_pixel;
+   uint32_t pixel;
 };
 
 /* A wp_viewport's source rectangle, in surface-local units before the
@@ -193,6 +197,10 @@ typedef struct E_Comp_Wl_Extension_Data
      {
         struct wl_global *global;
      } wp_fractional_scale_manager_v1;
+   struct
+     {
+        struct wl_global *global;
+     } wp_single_pixel_buffer_manager_v1;
    struct
      {
         struct wl_global *global;
@@ -539,6 +547,7 @@ EINTERN void e_comp_wl_presentation_feedback_present(E_Client *ec);
 EINTERN void e_comp_wl_presentation_feedback_discard(Eina_List **feedbacks);
 EINTERN void e_comp_wl_presentation_feedback_commit(E_Client *ec, Eina_List **feedbacks);
 EINTERN Eina_Bool e_comp_wl_extension_idle_inhibited(void);
+EINTERN Eina_Bool e_comp_wl_single_pixel_buffer_get(struct wl_resource *resource, uint32_t *pixel);
 
 EINTERN void e_comp_wl_privileges_init(void);
 EINTERN Eina_Bool e_comp_wl_text_input_init(void);
