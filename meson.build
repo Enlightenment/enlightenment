@@ -320,7 +320,7 @@ dep_wayland = []
 if get_option('wl') == true
   wayland_protocols = dependency('wayland-protocols', version: '>= 1.34')
   dir_wayland_protocols = wayland_protocols.get_pkgconfig_variable('pkgdatadir')
-  wayland_version = '>= 1.11.0'
+  wayland_version = '>= 1.17.0'
   dep_wayland = [ dependency('ecore-wl2'),
                   dependency('efl-canvas-wl'),
                   dependency('wayland-server' , version: wayland_version),
