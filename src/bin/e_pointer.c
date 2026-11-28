@@ -387,6 +387,21 @@ _e_pointer_cb_free(E_Pointer *ptr)
    E_FREE_FUNC(ptr->idle_poll, ecore_poller_del);
 
    if (ptr->buffer_evas) _e_pointer_canvas_del(ptr);
+   else
+     {
+        /* The cursor objects of a canvas pointer are the canvas', which
+         * deletes them after the pointer is gone. */
+        if (ptr->o_ptr)
+          {
+             efl_event_callback_del(ptr->o_ptr, EFL_EVENT_DEL, _del_cb, ptr);
+             evas_object_event_callback_del_full(ptr->o_ptr, EVAS_CALLBACK_MOVE,
+                                                 _e_pointer_cb_hot_move, ptr);
+          }
+        evas_object_event_callback_del_full(ptr->o_hot, EVAS_CALLBACK_MOVE,
+                                            _e_pointer_cb_hot_move, ptr);
+        evas_object_event_callback_del_full(ptr->o_hot, EVAS_CALLBACK_SHOW,
+                                            _e_pointer_cb_hot_show, ptr);
+     }
 
    free(ptr);
 }
