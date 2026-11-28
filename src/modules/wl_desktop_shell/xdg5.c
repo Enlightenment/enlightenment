@@ -50,6 +50,9 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
         return;
      }
    if (e_client_util_is_popup(ec)) return;
+   /* Canvas pixels in, surface-local units out. */
+   width /= e_comp_wl_client_scale_get(ec);
+   height /= e_comp_wl_client_scale_get(ec);
    focused = e_client_focused_get();
    if (ec == focused)
      activated = 1;
@@ -373,6 +376,7 @@ static void
 _e_xdg_shell_surface_cb_window_geometry_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t x, int32_t y, int32_t w, int32_t h)
 {
    E_Client *ec;
+   int scale;
 
    ec = wl_resource_get_user_data(resource);
    if (!ec)
@@ -382,7 +386,9 @@ _e_xdg_shell_surface_cb_window_geometry_set(struct wl_client *client EINA_UNUSED
         return;
      }
    if (e_object_is_del(E_OBJECT(ec))) return;
-   EINA_RECTANGLE_SET(&ec->comp_data->shell.window, x, y, w, h);
+   scale = e_comp_wl_client_scale_get(ec);
+   EINA_RECTANGLE_SET(&ec->comp_data->shell.window,
+                      x * scale, y * scale, w * scale, h * scale);
    //DBG("XDG_SHELL: Window Geom Set: %d \t%d %d, %d %d", wl_resource_get_id(resource), x, y, w, h);
 }
 
@@ -552,8 +558,11 @@ _e_xdg_shell_surface_configure(struct wl_resource *resource, Evas_Coord x, Evas_
      {
         if (e_client_util_is_popup(ec))
           {
-             x = ec->parent->client.x + ec->comp_data->popup.x;
-             y = ec->parent->client.y + ec->comp_data->popup.y;
+             /* In the parent's surface-local units. */
+             int scale = e_comp_wl_client_scale_get(ec->parent);
+
+             x = ec->parent->client.x + (ec->comp_data->popup.x * scale);
+             y = ec->parent->client.y + (ec->comp_data->popup.y * scale);
           }
      }
 

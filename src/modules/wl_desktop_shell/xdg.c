@@ -473,14 +473,15 @@ _e_xdg_toplevel_wm_capabilities_send(struct wl_resource *resource)
 static void
 _e_xdg_toplevel_configure_bounds_send(struct wl_resource *resource, E_Client *ec)
 {
-   int zw, zh;
+   int zw, zh, scale;
 
    if (wl_resource_get_version(resource) < XDG_TOPLEVEL_CONFIGURE_BOUNDS_SINCE_VERSION)
      return;
    if (!ec->zone) return;
 
    e_zone_useful_geometry_get(ec->zone, NULL, NULL, &zw, &zh);
-   xdg_toplevel_send_configure_bounds(resource, zw, zh);
+   scale = e_comp_wl_client_scale_get(ec);
+   xdg_toplevel_send_configure_bounds(resource, zw / scale, zh / scale);
 }
 
 static void
@@ -501,6 +502,9 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
         return;
      }
    if (e_client_util_is_popup(ec)) return;
+   /* Canvas pixels in, surface-local units out. */
+   width /= e_comp_wl_client_scale_get(ec);
+   height /= e_comp_wl_client_scale_get(ec);
    focused = e_client_focused_get();
    if (ec == focused)
      activated = 1;
@@ -599,6 +603,7 @@ static void
 _e_xdg_shell_surface_configure_send(struct wl_resource *resource, uint32_t edges, int32_t width, int32_t height)
 {
    E_Client *ec;
+   int scale;
 
    /* get the client for this resource */
    if (!(ec = wl_resource_get_user_data(resource)))
@@ -609,6 +614,8 @@ _e_xdg_shell_surface_configure_send(struct wl_resource *resource, uint32_t edges
         return;
      }
    if (e_object_is_del(E_OBJECT(ec))) return;
+   /* Canvas pixels in, surface-local units out. */
+   scale = e_comp_wl_client_scale_get(ec);
    if (e_client_util_is_popup(ec))
      {
         E_Shell_Data *shd;
@@ -616,7 +623,9 @@ _e_xdg_shell_surface_configure_send(struct wl_resource *resource, uint32_t edges
 
         shd = ec->comp_data->shell.data;
         serial = wl_display_next_serial(e_comp_wl->wl.disp);
-        xdg_popup_send_configure(resource, ec->x - ec->parent->x, ec->y - ec->parent->y, width ?: ec->w, height ?: ec->h);
+        xdg_popup_send_configure(resource,
+                                (ec->x - ec->parent->x) / scale, (ec->y - ec->parent->y) / scale,
+                                (width ?: ec->w) / scale, (height ?: ec->h) / scale);
         xdg_surface_send_configure(shd->surface, serial);
         ec->comp_data->need_xdg_configure = 0;
         return;
@@ -825,6 +834,7 @@ static void
 _e_xdg_surface_cb_window_geometry_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t x, int32_t y, int32_t w, int32_t h)
 {
    E_Client *ec;
+   int scale;
 
    ec = wl_resource_get_user_data(resource);
    if (!ec)
@@ -834,7 +844,10 @@ _e_xdg_surface_cb_window_geometry_set(struct wl_client *client EINA_UNUSED, stru
         return;
      }
    if (e_object_is_del(E_OBJECT(ec))) return;
-   EINA_RECTANGLE_SET(&ec->comp_data->shell.window, x, y, w, h);
+   /* Kept in canvas pixels, like the frame geometry it sets. */
+   scale = e_comp_wl_client_scale_get(ec);
+   EINA_RECTANGLE_SET(&ec->comp_data->shell.window,
+                      x * scale, y * scale, w * scale, h * scale);
    //DBG("XDG_SHELL: Window Geom Set: %d \t%d %d, %d %d", wl_resource_get_id(resource), x, y, w, h);
 }
 
@@ -1160,6 +1173,21 @@ _apply_positioner(E_Client *ec, Positioner *p)
 {
    int x, y;
    int zx, zy, zw, zh;
+   Positioner scaled;
+   int scale = e_comp_wl_client_scale_get(ec);
+
+   /* A positioner can be shared by several popups, so it is scaled into a
+    * copy. */
+   scaled = *p;
+   scaled.size.w *= scale;
+   scaled.size.h *= scale;
+   scaled.anchor_rect.x *= scale;
+   scaled.anchor_rect.y *= scale;
+   scaled.anchor_rect.w *= scale;
+   scaled.anchor_rect.h *= scale;
+   scaled.offset.x *= scale;
+   scaled.offset.y *= scale;
+   p = &scaled;
 
    /* apply base geometry:
     * coords are relative to parent

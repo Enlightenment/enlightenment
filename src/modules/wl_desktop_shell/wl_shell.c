@@ -323,6 +323,7 @@ static void
 _wl_shell_surface_configure_send(struct wl_resource *resource, uint32_t edges, int32_t width, int32_t height)
 {
    E_Client *ec;
+   int scale;
 
    if (!(ec = wl_resource_get_user_data(resource)))
      {
@@ -333,7 +334,8 @@ _wl_shell_surface_configure_send(struct wl_resource *resource, uint32_t edges, i
      }
    if (e_client_util_is_popup(ec)) return;
 
-   wl_shell_surface_send_configure(resource, edges, width, height);
+   scale = e_comp_wl_client_scale_get(ec);
+   wl_shell_surface_send_configure(resource, edges, width / scale, height / scale);
 }
 
 static void
@@ -358,11 +360,14 @@ _wl_shell_surface_configure(struct wl_resource *resource, Evas_Coord x, Evas_Coo
      {
         if (e_client_util_is_popup(ec))
           {
-             x = E_CLAMP(ec->parent->client.x + ec->comp_data->popup.x,
+             /* In the parent's surface-local units. */
+             int scale = e_comp_wl_client_scale_get(ec->parent);
+
+             x = E_CLAMP(ec->parent->client.x + (ec->comp_data->popup.x * scale),
                          ec->parent->client.x,
                          ec->parent->client.x +
                          ec->parent->client.w);
-             y = E_CLAMP(ec->parent->client.y + ec->comp_data->popup.y,
+             y = E_CLAMP(ec->parent->client.y + (ec->comp_data->popup.y * scale),
                          ec->parent->client.y,
                          ec->parent->client.y +
                          ec->parent->client.h);
