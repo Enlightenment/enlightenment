@@ -336,7 +336,10 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
           } while (focused && (!activated));
      }
    shd = ec->comp_data->shell.data;
-   if ((shd->edges == edges) && (shd->width == width) && (shd->height == height) &&
+   /* A surface mapping again waits for a configure, however like the last
+    * one it would be. */
+   if ((!ec->comp_data->need_xdg_configure) &&
+       (shd->edges == edges) && (shd->width == width) && (shd->height == height) &&
        (shd->fullscreen == fullscreen) &&
        (shd->maximized == maximized) &&
        (shd->activated == activated)) return;

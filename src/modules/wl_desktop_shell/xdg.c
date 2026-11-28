@@ -523,7 +523,10 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
     * given but has not drawn yet: the latest configure wins. */
    if (shd->size_serial && (!width) && (!height))
      width = shd->width, height = shd->height;
-   if ((shd->edges == edges) && (shd->width == width) && (shd->height == height) &&
+   /* A surface mapping again waits for a configure, however like the last
+    * one it would be. */
+   if ((!ec->comp_data->need_xdg_configure) &&
+       (shd->edges == edges) && (shd->width == width) && (shd->height == height) &&
        (shd->fullscreen == fullscreen) &&
        (shd->maximized == maximized) &&
        (shd->activated == activated)) return;
