@@ -5,6 +5,8 @@
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
 
+#include "viewporter-server-protocol.h"
+
 #define COMPOSITOR_VERSION 4
 
 E_API int E_EVENT_WAYLAND_GLOBAL_ADD = -1;
@@ -1548,9 +1550,41 @@ _e_comp_wl_buffer_transform_orient(int transform)
      }
 }
 
+/* Whether surface coordinates are other than buffer ones
+ * divided by the buffer scale. */
+static Eina_Bool
+_e_comp_wl_buffer_reshaped(const E_Client *ec)
+{
+   return (_e_comp_wl_buffer_transform_get(ec) != WL_OUTPUT_TRANSFORM_NORMAL) ||
+          ec->comp_data->viewport.src_w || ec->comp_data->viewport.dst_w;
+}
+
+/* The part of the buffer a viewport source shows, in pixels of the
+ * turned buffer, which is what evas crops. Fractional edges take the whole
+ * pixels they touch. */
+static void
+_e_comp_wl_viewport_crop_set(E_Client *ec)
+{
+   E_Comp_Wl_Viewport *vp = &ec->comp_data->viewport;
+   int scale = ec->comp_data->buffer_scale;
+   double x1, y1, x2, y2;
+
+   if (!vp->src_w)
+     {
+        e_comp_object_content_crop_set(ec->frame, 0, 0, 0, 0);
+        return;
+     }
+   x1 = floor(wl_fixed_to_double(vp->src_x) * scale);
+   y1 = floor(wl_fixed_to_double(vp->src_y) * scale);
+   x2 = ceil(wl_fixed_to_double(vp->src_x + vp->src_w) * scale);
+   y2 = ceil(wl_fixed_to_double(vp->src_y + vp->src_h) * scale);
+   e_comp_object_content_crop_set(ec->frame, x1, y1, x2 - x1, y2 - y1);
+}
+
 static void
 _e_comp_wl_surface_state_size_update(E_Client *ec, E_Comp_Wl_Surface_State *state)
 {
+   E_Comp_Wl_Viewport *vp = &ec->comp_data->viewport;
    Eina_Rectangle *window;
    int w, h, transform;
 
@@ -1561,9 +1595,17 @@ _e_comp_wl_surface_state_size_update(E_Client *ec, E_Comp_Wl_Surface_State *stat
      state->bw = h, state->bh = w;
    else
      state->bw = w, state->bh = h;
-   state->bw = (state->bw / ec->comp_data->buffer_scale) * e_comp_wl_client_scale_get(ec);
-   state->bh = (state->bh / ec->comp_data->buffer_scale) * e_comp_wl_client_scale_get(ec);
+   state->bw /= ec->comp_data->buffer_scale;
+   state->bh /= ec->comp_data->buffer_scale;
+   /* A source alone is a whole number of pixels: the commit checked it. */
+   if (vp->src_w)
+     state->bw = wl_fixed_to_int(vp->src_w), state->bh = wl_fixed_to_int(vp->src_h);
+   if (vp->dst_w)
+     state->bw = vp->dst_w, state->bh = vp->dst_h;
+   state->bw *= e_comp_wl_client_scale_get(ec);
+   state->bh *= e_comp_wl_client_scale_get(ec);
    e_comp_object_content_size_set(ec->frame, state->bw, state->bh);
+   _e_comp_wl_viewport_crop_set(ec);
    e_comp_object_content_orient_set(ec->frame,
                                     _e_comp_wl_buffer_transform_orient(transform));
    if (e_client_has_xwindow(ec) || e_comp_object_frame_exists(ec->frame)) return;
@@ -1699,6 +1741,49 @@ _e_comp_wl_surface_input_passthrough_update(E_Client *ec, Eina_Bool parent_unmap
      }
 }
 
+/* wp_viewport raises its errors when the surface state is applied: the
+ * buffer and the destination may come in the same commit as the source.
+ * A source both fractional and outside the buffer is out_of_buffer. */
+static Eina_Bool
+_e_comp_wl_viewport_check(E_Client *ec, E_Comp_Wl_Surface_State *state)
+{
+   E_Comp_Wl_Viewport *vp = &state->viewport;
+   int w = 0, h = 0;
+
+   if (!vp->src_w) return EINA_TRUE;
+   if (state->new_attach)
+     {
+        if (!state->buffer) return EINA_TRUE;
+        w = state->buffer->w, h = state->buffer->h;
+     }
+   else if (!e_pixmap_size_get(ec->pixmap, &w, &h))
+     return EINA_TRUE;
+   if (state->buffer_transform & 1)
+     {
+        int tmp = w;
+
+        w = h, h = tmp;
+     }
+   if ((vp->src_x + vp->src_w > wl_fixed_from_double((double)w / state->buffer_scale)) ||
+       (vp->src_y + vp->src_h > wl_fixed_from_double((double)h / state->buffer_scale)))
+     {
+        wl_resource_post_error(ec->comp_data->viewport_resource,
+                               WP_VIEWPORT_ERROR_OUT_OF_BUFFER,
+                               "source rectangle outside of the buffer");
+        return EINA_FALSE;
+     }
+   if ((!vp->dst_w) &&
+       ((wl_fixed_from_int(wl_fixed_to_int(vp->src_w)) != vp->src_w) ||
+        (wl_fixed_from_int(wl_fixed_to_int(vp->src_h)) != vp->src_h)))
+     {
+        wl_resource_post_error(ec->comp_data->viewport_resource,
+                               WP_VIEWPORT_ERROR_BAD_SIZE,
+                               "fractional source size without a destination");
+        return EINA_FALSE;
+     }
+   return EINA_TRUE;
+}
+
 static void
 _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
 {
@@ -1720,9 +1805,12 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
         return;
      }
 
+   if (!_e_comp_wl_viewport_check(ec, state)) return;
+
    ec->comp_data->in_commit = 1;
    ec->comp_data->buffer_scale = state->buffer_scale;
    ec->comp_data->buffer_transform = state->buffer_transform;
+   ec->comp_data->viewport = state->viewport;
    if (ec->ignored && ec->comp_data->shell.surface)
      {
         EC_CHANGED(ec);
@@ -1994,12 +2082,11 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
    e_comp_wl_presentation_feedback_commit(ec, &state->presentation_feedbacks);
 
    /* put state damages into surface */
-   if ((!e_comp->nocomp) && (ec->frame) &&
-       (_e_comp_wl_buffer_transform_get(ec) != WL_OUTPUT_TRANSFORM_NORMAL))
+   if ((!e_comp->nocomp) && (ec->frame) && _e_comp_wl_buffer_reshaped(ec))
      {
         int pw = 0, ph = 0;
 
-        /* Damage is in the turned buffer: redraw all of it. */
+        /* Damage is in the turned or cropped buffer: redraw all of it. */
         EINA_LIST_FREE(state->buffer_damages, dmg)
           eina_rectangle_free(dmg);
         EINA_LIST_FREE(state->damages, dmg)
@@ -2027,9 +2114,9 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
    /* put state opaque into surface */
    if (state->opaque)
      {
-        /* Only a hint, and in surface coordinates that a turned buffer
-         * does not share: drop it. */
-        if (_e_comp_wl_buffer_transform_get(ec) != WL_OUTPUT_TRANSFORM_NORMAL)
+        /* Only a hint, and in surface coordinates that a turned or cropped
+         * buffer does not share: drop it. */
+        if (_e_comp_wl_buffer_reshaped(ec))
           eina_tiler_clear(state->opaque);
         if (!eina_tiler_empty(state->opaque))
           {
@@ -2707,6 +2794,7 @@ _e_comp_wl_subsurface_commit_to_cache(E_Client *ec)
    cdata->pending.buffer_damages = NULL;
    sdata->cached.buffer_scale = cdata->pending.buffer_scale;
    sdata->cached.buffer_transform = cdata->pending.buffer_transform;
+   sdata->cached.viewport = cdata->pending.viewport;
 
    if (cdata->pending.new_attach)
      {
@@ -3179,6 +3267,8 @@ _e_comp_wl_client_cb_del(void *data EINA_UNUSED, E_Client *ec)
    e_comp_wl_extension_pointer_unconstrain(ec);
    if (ec->comp_data->shortcuts_inhibitor)
      wl_resource_set_user_data(ec->comp_data->shortcuts_inhibitor, NULL);
+   if (ec->comp_data->viewport_resource)
+     wl_resource_set_user_data(ec->comp_data->viewport_resource, NULL);
    _e_comp_wl_touch_points_drop(ec);
 
    /* remove sub list */

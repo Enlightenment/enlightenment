@@ -91,6 +91,7 @@ E_API void e_comp_object_blank(Evas_Object *obj, Eina_Bool set);
 E_API void e_comp_object_dirty(Evas_Object *obj);
 EINTERN void e_comp_object_content_size_set(Evas_Object *obj, int w, int h);
 EINTERN void e_comp_object_content_orient_set(Evas_Object *obj, Evas_Image_Orient orient);
+EINTERN void e_comp_object_content_crop_set(Evas_Object *obj, int x, int y, int w, int h);
 E_API Eina_Bool e_comp_object_render(Evas_Object *obj);
 E_API Eina_Bool e_comp_object_effect_allowed_get(Evas_Object *obj);
 E_API Eina_Bool e_comp_object_effect_set(Evas_Object *obj, const char *effect);

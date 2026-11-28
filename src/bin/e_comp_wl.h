@@ -74,6 +74,15 @@ struct _E_Comp_Wl_Buffer
    Eina_Bool destroyed;
 };
 
+/* A wp_viewport's source rectangle, in surface-local units before the
+ * viewport, and its destination size. A width of 0 means unset: a set
+ * source or destination is never empty. */
+typedef struct _E_Comp_Wl_Viewport
+{
+   wl_fixed_t src_x, src_y, src_w, src_h;
+   int dst_w, dst_h;
+} E_Comp_Wl_Viewport;
+
 struct _E_Comp_Wl_Surface_State
 {
    int sx, sy;
@@ -87,6 +96,7 @@ struct _E_Comp_Wl_Surface_State
    Eina_Tiler *input, *opaque;
    int buffer_scale;
    int buffer_transform;
+   E_Comp_Wl_Viewport viewport;
    Eina_Bool new_attach E_BITFIELD;
    Eina_Bool has_data E_BITFIELD;
 };
@@ -175,6 +185,10 @@ typedef struct E_Comp_Wl_Extension_Data
      {
         struct wl_global *global;
      } wp_presentation;
+   struct
+     {
+        struct wl_global *global;
+     } wp_viewporter;
    struct
      {
         struct wl_global *global;
@@ -377,11 +391,15 @@ struct _E_Comp_Wl_Client_Data
      } shell;
 
    E_Comp_Wl_Surface_State pending;
-   /* The wl_surface.set_buffer_scale and set_buffer_transform in effect,
-    * and the surface size the last commit worked out, in canvas pixels. */
+   /* The wl_surface.set_buffer_scale, set_buffer_transform and wp_viewport
+    * in effect, and the surface size the last commit worked out, in canvas
+    * pixels. */
    int buffer_scale;
    int buffer_transform;
+   E_Comp_Wl_Viewport viewport;
    int surface_w, surface_h;
+   /* The surface's wp_viewport: there is at most one. */
+   struct wl_resource *viewport_resource;
 
    Eina_List *frames;
    /* wp_presentation_feedback of the committed content, which is waiting

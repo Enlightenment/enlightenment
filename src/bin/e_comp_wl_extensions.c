@@ -13,6 +13,7 @@
 #include "idle-inhibit-unstable-v1-server-protocol.h"
 #include "presentation-time-server-protocol.h"
 #include "keyboard-shortcuts-inhibit-unstable-v1-server-protocol.h"
+#include "viewporter-server-protocol.h"
 
 /* mutter uses 32, seems reasonable */
 #define HANDLE_LEN 32
@@ -1682,6 +1683,123 @@ static const struct zwp_keyboard_shortcuts_inhibit_manager_v1_interface _e_zwp_k
    _e_zwp_keyboard_shortcuts_inhibit_manager_v1_cb_inhibit_shortcuts,
 };
 
+/* A wp_viewport only fills in its surface's pending state: the commit
+ * applies it and raises the errors that depend on the buffer. Its user
+ * data is the E_Client, NULL once the surface is gone. */
+static void
+_e_wp_viewport_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_wp_viewport_cb_resource_destroy(struct wl_resource *resource)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+
+   if (!ec) return;
+   ec->comp_data->viewport_resource = NULL;
+   memset(&ec->comp_data->pending.viewport, 0, sizeof(E_Comp_Wl_Viewport));
+}
+
+static void
+_e_wp_viewport_cb_set_source(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, wl_fixed_t x, wl_fixed_t y, wl_fixed_t w, wl_fixed_t h)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+   E_Comp_Wl_Viewport *vp;
+
+   if (!ec)
+     {
+        wl_resource_post_error(resource, WP_VIEWPORT_ERROR_NO_SURFACE,
+                               "the surface is gone");
+        return;
+     }
+   vp = &ec->comp_data->pending.viewport;
+   if ((x == wl_fixed_from_int(-1)) && (y == wl_fixed_from_int(-1)) &&
+       (w == wl_fixed_from_int(-1)) && (h == wl_fixed_from_int(-1)))
+     {
+        vp->src_x = vp->src_y = vp->src_w = vp->src_h = 0;
+        return;
+     }
+   if ((x < 0) || (y < 0) || (w <= 0) || (h <= 0))
+     {
+        wl_resource_post_error(resource, WP_VIEWPORT_ERROR_BAD_VALUE,
+                               "source rectangle is not positive");
+        return;
+     }
+   vp->src_x = x, vp->src_y = y, vp->src_w = w, vp->src_h = h;
+}
+
+static void
+_e_wp_viewport_cb_set_destination(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t w, int32_t h)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+   E_Comp_Wl_Viewport *vp;
+
+   if (!ec)
+     {
+        wl_resource_post_error(resource, WP_VIEWPORT_ERROR_NO_SURFACE,
+                               "the surface is gone");
+        return;
+     }
+   vp = &ec->comp_data->pending.viewport;
+   if ((w == -1) && (h == -1))
+     {
+        vp->dst_w = vp->dst_h = 0;
+        return;
+     }
+   if ((w <= 0) || (h <= 0))
+     {
+        wl_resource_post_error(resource, WP_VIEWPORT_ERROR_BAD_VALUE,
+                               "destination size is not positive");
+        return;
+     }
+   vp->dst_w = w, vp->dst_h = h;
+}
+
+static const struct wp_viewport_interface _e_wp_viewport_interface =
+{
+   _e_wp_viewport_cb_destroy,
+   _e_wp_viewport_cb_set_source,
+   _e_wp_viewport_cb_set_destination,
+};
+
+static void
+_e_wp_viewporter_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_wp_viewporter_cb_get_viewport(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *surface)
+{
+   E_Client *ec = wl_resource_get_user_data(surface);
+   struct wl_resource *res;
+
+   if ((ec) && (ec->comp_data->viewport_resource))
+     {
+        wl_resource_post_error(resource, WP_VIEWPORTER_ERROR_VIEWPORT_EXISTS,
+                               "the surface already has a viewport");
+        return;
+     }
+   res = wl_resource_create(client, &wp_viewport_interface,
+                            wl_resource_get_version(resource), id);
+   if (!res)
+     {
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+   wl_resource_set_implementation(res, &_e_wp_viewport_interface, ec,
+                                  _e_wp_viewport_cb_resource_destroy);
+   if (ec) ec->comp_data->viewport_resource = res;
+}
+
+static const struct wp_viewporter_interface _e_wp_viewporter_interface =
+{
+   _e_wp_viewporter_cb_destroy,
+   _e_wp_viewporter_cb_get_viewport,
+};
+
 #define GLOBAL_BIND_CB(NAME, IFACE, ...) \
 static void \
 _e_comp_wl_##NAME##_cb_bind(struct wl_client *client, void *data EINA_UNUSED, uint32_t version, uint32_t id) \
@@ -1710,6 +1828,7 @@ GLOBAL_BIND_CB(zxdg_output_manager_v1, zxdg_output_manager_v1_interface)
 GLOBAL_BIND_CB(xdg_activation_v1, xdg_activation_v1_interface)
 GLOBAL_BIND_CB(zwp_idle_inhibit_manager_v1, zwp_idle_inhibit_manager_v1_interface)
 GLOBAL_BIND_CB(zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibit_manager_v1_interface)
+GLOBAL_BIND_CB(wp_viewporter, wp_viewporter_interface)
 GLOBAL_BIND_CB(wp_presentation, wp_presentation_interface,
      wp_presentation_send_clock_id(res, CLOCK_MONOTONIC);
 )
@@ -1818,6 +1937,7 @@ e_comp_wl_extensions_init(void)
    GLOBAL_CREATE_OR_RETURN(zwp_idle_inhibit_manager_v1, zwp_idle_inhibit_manager_v1_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_presentation, wp_presentation_interface, 1);
    GLOBAL_CREATE_OR_RETURN(zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
+   GLOBAL_CREATE_OR_RETURN(wp_viewporter, wp_viewporter_interface, 1);
    if (!e_comp_wl_text_input_init()) return EINA_FALSE;
    e_comp_wl_privileges_init();
 

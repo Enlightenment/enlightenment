@@ -77,6 +77,9 @@ typedef struct _E_Comp_Object
    int                  content_w, content_h;
    /* How a Wayland buffer is turned to be shown the right way up. */
    Evas_Image_Orient    content_orient;
+   /* The part of the turned buffer shown, for a wp_viewport source; 0x0 is
+    * all of it. */
+   Eina_Rectangle       content_crop;
 
    Eina_Stringshare   *frame_theme;
    Eina_Stringshare   *frame_name;
@@ -1805,6 +1808,8 @@ _e_comp_intercept_show(void *data, Evas_Object *obj EINA_UNUSED)
         evas_object_image_smooth_scale_set(cw->obj, e_comp_config_get()->smooth_windows);
         evas_object_name_set(cw->obj, "cw->obj");
         evas_object_image_colorspace_set(cw->obj, EVAS_COLORSPACE_ARGB8888);
+        evas_object_image_buffer_crop_set(cw->obj, cw->content_crop.x, cw->content_crop.y,
+                                          cw->content_crop.w, cw->content_crop.h);
         _e_comp_object_alpha_set(cw);
 
         if (cw->frame_object)
@@ -4217,6 +4222,19 @@ e_comp_object_content_orient_set(Evas_Object *obj, Evas_Image_Orient orient)
      _e_comp_object_content_orient_apply(cw, o);
 }
 
+EINTERN void
+e_comp_object_content_crop_set(Evas_Object *obj, int x, int y, int w, int h)
+{
+   Eina_List *l;
+   Evas_Object *o;
+
+   API_ENTRY;
+   EINA_RECTANGLE_SET(&cw->content_crop, x, y, w, h);
+   if (cw->obj) evas_object_image_buffer_crop_set(cw->obj, x, y, w, h);
+   EINA_LIST_FOREACH(cw->obj_mirror, l, o)
+     evas_object_image_buffer_crop_set(o, x, y, w, h);
+}
+
 /* mark an object as dirty and setup damages */
 E_API void
 e_comp_object_dirty(Evas_Object *obj)
@@ -4698,6 +4716,8 @@ e_comp_object_util_mirror_add(Evas_Object *obj)
    o = evas_object_image_filled_add(evas_object_evas_get(obj));
    evas_object_image_colorspace_set(o, EVAS_COLORSPACE_ARGB8888);
    evas_object_image_smooth_scale_set(o, e_comp_config_get()->smooth_windows);
+   evas_object_image_buffer_crop_set(o, cw->content_crop.x, cw->content_crop.y,
+                                     cw->content_crop.w, cw->content_crop.h);
    cw->obj_mirror = eina_list_append(cw->obj_mirror, o);
    evas_object_event_callback_add(o, EVAS_CALLBACK_DEL, _e_comp_object_cb_mirror_del, cw);
    evas_object_event_callback_add(o, EVAS_CALLBACK_SHOW, _e_comp_object_cb_mirror_show, cw);
