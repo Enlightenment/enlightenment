@@ -72,6 +72,10 @@ typedef struct _E_Comp_Object
       int             bx, by, bxx, byy, w, h;
    } border;
 
+   /* The size a Wayland surface is shown at, which a buffer scale makes
+    * differ from its buffer; 0x0 is the pixmap size. */
+   int                  content_w, content_h;
+
    Eina_Stringshare   *frame_theme;
    Eina_Stringshare   *frame_name;
    Eina_Stringshare   *visibility_effect; //effect when toggling visibility
@@ -1240,6 +1244,8 @@ _e_comp_intercept_resize(void *data, Evas_Object *obj, int w, int h)
         e_comp_object_redirected_set(obj, 1);
         return;
      }
+   if (cw->content_w > 0)
+     pw = cw->content_w, ph = cw->content_h;
    prev_w = cw->w, prev_h = cw->h;
    e_comp_object_frame_wh_adjust(obj, 0, 0, &fw, &fh);
    /* During an interactive resize of a wayland client the frame leads and
@@ -2636,6 +2642,8 @@ _e_comp_smart_resize(Evas_Object *obj, int w, int h)
         /* verify pixmap:object size */
         if (e_pixmap_size_get(cw->ec->pixmap, &pw, &ph) && (!cw->ec->override))
           {
+             if (cw->content_w > 0)
+               pw = cw->content_w, ph = cw->content_h;
              //INF("CW RSZ: %dx%d PIX(%dx%d)", w, h, pw, ph);
              //if (cw->obj)
                //{
@@ -4174,6 +4182,14 @@ e_comp_object_blank(Evas_Object *obj, Eina_Bool set)
    if (cw->native)
      e_comp_object_native_surface_set(obj, 1);
    e_comp_object_damage(obj, 0, 0, cw->w, cw->h);
+}
+
+EINTERN void
+e_comp_object_content_size_set(Evas_Object *obj, int w, int h)
+{
+   API_ENTRY;
+   cw->content_w = w;
+   cw->content_h = h;
 }
 
 /* mark an object as dirty and setup damages */

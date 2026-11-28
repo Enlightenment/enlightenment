@@ -341,6 +341,21 @@ _wl_test_cb_key_modified(struct wl_client *client EINA_UNUSED, struct wl_resourc
 }
 
 static void
+_wl_test_cb_get_pixel(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t x, int32_t y)
+{
+   const unsigned int *pixels = NULL;
+   unsigned int argb = 0;
+   int w, h;
+
+   ecore_evas_geometry_get(e_comp->ee, NULL, NULL, &w, &h);
+   if (!strcmp(ecore_evas_engine_name_get(e_comp->ee), "buffer"))
+     pixels = ecore_evas_buffer_pixels_get(e_comp->ee);
+   if (pixels && (x >= 0) && (y >= 0) && (x < w) && (y < h))
+     argb = pixels[(y * w) + x];
+   wl_test_send_pixel(resource, x, y, argb);
+}
+
+static void
 _wl_test_cb_get_screensaver(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
 {
    wl_test_send_screensaver(resource, e_screensaver_on_get());
@@ -626,6 +641,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_screensaver_configure,
    _wl_test_cb_get_screensaver,
    _wl_test_cb_key_modified,
+   _wl_test_cb_get_pixel,
 };
 
 static void
@@ -659,7 +675,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 8,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 9,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

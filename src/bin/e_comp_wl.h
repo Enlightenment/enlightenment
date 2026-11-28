@@ -80,9 +80,12 @@ struct _E_Comp_Wl_Surface_State
    int bw, bh;
    E_Comp_Wl_Buffer *buffer;
    struct wl_listener buffer_destroy_listener;
-   Eina_List *damages, *frames;
+   /* wl_surface.damage is surface-local and damage_buffer is in buffer
+    * pixels: they only meet at commit, once the buffer scale is known. */
+   Eina_List *damages, *buffer_damages, *frames;
    Eina_List *presentation_feedbacks;
    Eina_Tiler *input, *opaque;
+   int buffer_scale;
    Eina_Bool new_attach E_BITFIELD;
    Eina_Bool has_data E_BITFIELD;
 };
@@ -373,6 +376,10 @@ struct _E_Comp_Wl_Client_Data
      } shell;
 
    E_Comp_Wl_Surface_State pending;
+   /* The wl_surface.set_buffer_scale in effect, and the surface size the
+    * last commit worked out, in canvas pixels. */
+   int buffer_scale;
+   int surface_w, surface_h;
 
    Eina_List *frames;
    /* wp_presentation_feedback of the committed content, which is waiting

@@ -88,6 +88,7 @@ wl_protocol_tests = [
   ['xdg-decoration', 'test_xdg_decoration.c'],
   ['shm-truncate', 'test_shm_truncate.c'],
   ['output', 'test_output.c'],
+  ['buffer-scale', 'test_buffer_scale.c'],
   ['activation', 'test_activation.c'],
   ['activation-expiry', 'test_activation.c',
    {'E_TEST_ACTIVATION_TOKEN_LIFETIME': '1'}],

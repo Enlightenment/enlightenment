@@ -1510,8 +1510,9 @@ _e_comp_wl_surface_state_size_update(E_Client *ec, E_Comp_Wl_Surface_State *stat
    /*   } */
 
    if (!e_pixmap_size_get(ec->pixmap, &state->bw, &state->bh)) return;
-   state->bw *= e_comp_wl_client_scale_get(ec);
-   state->bh *= e_comp_wl_client_scale_get(ec);
+   state->bw = (state->bw / ec->comp_data->buffer_scale) * e_comp_wl_client_scale_get(ec);
+   state->bh = (state->bh / ec->comp_data->buffer_scale) * e_comp_wl_client_scale_get(ec);
+   e_comp_object_content_size_set(ec->frame, state->bw, state->bh);
    if (e_client_has_xwindow(ec) || e_comp_object_frame_exists(ec->frame)) return;
    window = &ec->comp_data->shell.window;
    if (window->x || window->y || window->w || window->h)
@@ -1545,6 +1546,7 @@ _e_comp_wl_surface_state_init(E_Comp_Wl_Surface_State *state)
    state->buffer_destroy_listener.notify =
      _e_comp_wl_surface_state_cb_buffer_destroy;
    state->sx = state->sy = 0;
+   state->buffer_scale = 1;
 
    state->input = NULL;
 
@@ -1568,6 +1570,8 @@ _e_comp_wl_surface_state_finish(E_Comp_Wl_Surface_State *state)
    e_comp_wl_presentation_feedback_discard(&state->presentation_feedbacks);
 
    EINA_LIST_FREE(state->damages, dmg)
+     eina_rectangle_free(dmg);
+   EINA_LIST_FREE(state->buffer_damages, dmg)
      eina_rectangle_free(dmg);
 
    if (state->opaque) eina_tiler_free(state->opaque);
@@ -1644,9 +1648,9 @@ _e_comp_wl_surface_input_passthrough_update(E_Client *ec, Eina_Bool parent_unmap
 static void
 _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
 {
-   Eina_Bool first = EINA_FALSE;
+   Eina_Bool first = EINA_FALSE, resize;
    Eina_Rectangle *dmg;
-   int x = 0, y = 0, w, h;
+   int x = 0, y = 0, w, h, prev_w, prev_h;
 
    first = !e_pixmap_usable_get(ec->pixmap);
 #ifndef HAVE_WAYLAND_ONLY
@@ -1663,6 +1667,7 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
      }
 
    ec->comp_data->in_commit = 1;
+   ec->comp_data->buffer_scale = state->buffer_scale;
    if (ec->ignored && ec->comp_data->shell.surface)
      {
         EC_CHANGED(ec);
@@ -1741,7 +1746,14 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
         ec->comp_data->shell.set.unmaximize =
         ec->comp_data->shell.set.minimize = 0;
      }
+   prev_w = ec->comp_data->surface_w, prev_h = ec->comp_data->surface_h;
    _e_comp_wl_surface_state_size_update(ec, state);
+   ec->comp_data->surface_w = state->bw, ec->comp_data->surface_h = state->bh;
+   /* A commit can change the size without attaching a buffer. Compared
+    * with the size the last commit worked out, not with ec->client, which
+    * E changes itself (maximize) before the client catches up. */
+   resize = (!state->new_attach) && e_pixmap_usable_get(ec->pixmap) &&
+            ((state->bw != prev_w) || (state->bh != prev_h));
 
    if (state->new_attach)
      {
@@ -1784,6 +1796,14 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
                }
              ec->comp_data->need_center = 0;
           }
+     }
+   else if (resize)
+     {
+        x = ec->client.x, y = ec->client.y;
+        w = ec->client.w = state->bw;
+        h = ec->client.h = state->bh;
+        if (!ec->changes.size)
+          e_comp_object_frame_wh_adjust(ec->frame, w, h, &ec->w, &ec->h);
      }
    else
      w = state->bw, h = state->bh;
@@ -1894,6 +1914,14 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
              ec->want_focus |= ec->icccm.accepts_focus && (!ec->override);
           }
      }
+   else if (resize)
+     {
+        if ((ec->comp_data->shell.surface) && (ec->comp_data->shell.configure))
+          ec->comp_data->shell.configure(ec->comp_data->shell.surface,
+                                         x, y, state->bw, state->bh);
+        else
+          e_client_util_move_resize_without_frame(ec, x, y, w, h);
+     }
    else if (ec->comp_data->need_xdg_configure && ec->comp_data->shell.surface && !ec->iconic)
      _e_comp_wl_configure_send(ec, 0, EINA_FALSE);
 
@@ -1913,9 +1941,17 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
    /* put state damages into surface */
    if ((!e_comp->nocomp) && (ec->frame))
      {
-        EINA_LIST_FREE(state->damages, dmg)
+        int scale = ec->comp_data->buffer_scale;
+
+        EINA_LIST_FREE(state->buffer_damages, dmg)
           {
              e_comp_object_damage(ec->frame, dmg->x, dmg->y, dmg->w, dmg->h);
+             eina_rectangle_free(dmg);
+          }
+        EINA_LIST_FREE(state->damages, dmg)
+          {
+             e_comp_object_damage(ec->frame, dmg->x * scale, dmg->y * scale,
+                                  dmg->w * scale, dmg->h * scale);
              eina_rectangle_free(dmg);
           }
      }
@@ -1927,18 +1963,24 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
           {
              Eina_Rectangle *rect;
              Eina_Iterator *itr;
+             int scale = ec->comp_data->buffer_scale, pw = 0, ph = 0;
 
              /* This is seriously wrong and results in only the first
               * rectangle in the region being set, but in the usual
               * case there's only one rectangle.
+              *
+              * It ends up in evas_object_image_border_set(), which counts
+              * in buffer pixels.
               */
+             e_pixmap_size_get(ec->pixmap, &pw, &ph);
              itr = eina_tiler_iterator_new(state->opaque);
              EINA_ITERATOR_FOREACH(itr, rect)
                {
                   Eina_Rectangle r;
 
-                  EINA_RECTANGLE_SET(&r, rect->x, rect->y, rect->w, rect->h);
-                  E_RECTS_CLIP_TO_RECT(r.x, r.y, r.w, r.h, 0, 0, state->bw, state->bh);
+                  EINA_RECTANGLE_SET(&r, rect->x * scale, rect->y * scale,
+                                     rect->w * scale, rect->h * scale);
+                  E_RECTS_CLIP_TO_RECT(r.x, r.y, r.w, r.h, 0, 0, pw, ph);
                   e_pixmap_image_opaque_set(ec->pixmap, r.x, r.y, r.w, r.h);
                   break;
                }
@@ -2086,19 +2128,23 @@ _e_comp_wl_surface_cb_damage_buffer(struct wl_client *client EINA_UNUSED, struct
 
    if (!(dmg = eina_rectangle_new(x, y, w, h))) return;
 
-   ec->comp_data->pending.damages =
-     eina_list_append(ec->comp_data->pending.damages, dmg);
+   ec->comp_data->pending.buffer_damages =
+     eina_list_append(ec->comp_data->pending.buffer_damages, dmg);
 }
 
-/*
- * Currently damage and damage_buffer are the same because we don't support
- * buffer_scale, transform, or viewport.  Once we support those we'll have
- * to make surface_cb_damage handle damage in surface co-ordinates.
- */
 static void
-_e_comp_wl_surface_cb_damage(struct wl_client *client, struct wl_resource *resource, int32_t x, int32_t y, int32_t w, int32_t h)
+_e_comp_wl_surface_cb_damage(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-   _e_comp_wl_surface_cb_damage_buffer(client, resource, x, y, w, h);
+   E_Client *ec;
+   Eina_Rectangle *dmg = NULL;
+
+   if (!(ec = wl_resource_get_user_data(resource))) return;
+   if (e_object_is_del(E_OBJECT(ec))) return;
+
+   if (!(dmg = eina_rectangle_new(x, y, w, h))) return;
+
+   ec->comp_data->pending.damages =
+     eina_list_append(ec->comp_data->pending.damages, dmg);
 }
 
 static void
@@ -2250,9 +2296,20 @@ _e_comp_wl_surface_cb_buffer_transform_set(struct wl_client *client EINA_UNUSED,
 }
 
 static void
-_e_comp_wl_surface_cb_buffer_scale_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, int32_t scale EINA_UNUSED)
+_e_comp_wl_surface_cb_buffer_scale_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t scale)
 {
-   /* DBG("Surface Buffer Scale: %d", wl_resource_get_id(resource)); */
+   E_Client *ec;
+
+   if (!(ec = wl_resource_get_user_data(resource))) return;
+   if (e_object_is_del(E_OBJECT(ec))) return;
+
+   if (scale < 1)
+     {
+        wl_resource_post_error(resource, WL_SURFACE_ERROR_INVALID_SCALE,
+                               "buffer scale %d is not positive", scale);
+        return;
+     }
+   ec->comp_data->pending.buffer_scale = scale;
 }
 
 static const struct wl_surface_interface _e_surface_interface =
@@ -2560,6 +2617,10 @@ _e_comp_wl_subsurface_commit_to_cache(E_Client *ec)
    sdata->cached.damages = eina_list_merge(sdata->cached.damages,
                                            cdata->pending.damages);
    cdata->pending.damages = NULL;
+   sdata->cached.buffer_damages = eina_list_merge(sdata->cached.buffer_damages,
+                                                  cdata->pending.buffer_damages);
+   cdata->pending.buffer_damages = NULL;
+   sdata->cached.buffer_scale = cdata->pending.buffer_scale;
 
    if (cdata->pending.new_attach)
      {
@@ -2984,6 +3045,7 @@ _e_comp_wl_client_cb_new(void *data EINA_UNUSED, E_Client *ec)
 
    wl_signal_init(&ec->comp_data->destroy_signal);
    _e_comp_wl_surface_state_init(&ec->comp_data->pending);
+   ec->comp_data->buffer_scale = 1;
 
    /* set initial client properties */
    ec->argb = EINA_TRUE;
