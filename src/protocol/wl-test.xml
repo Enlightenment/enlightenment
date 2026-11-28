@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="9">
+  <interface name="wl_test" version="10">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -362,5 +362,15 @@
       <arg name="y" type="int"/>
       <arg name="argb" type="uint"/>
     </event>
+
+    <request name="output_scale_set" since="10">
+      <description summary="set the scale of the output of a zone">
+        Every output comes up at the same scale, so a test needs this to
+        put outputs of different scales side by side. Clients bound to
+        the output are told, as for a monitor change.
+      </description>
+      <arg name="zone" type="uint" summary="index of the zone"/>
+      <arg name="scale" type="int"/>
+    </request>
   </interface>
 </protocol>

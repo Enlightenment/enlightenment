@@ -197,10 +197,44 @@ e_comp_wl_pointer_frame_send(struct wl_resource *res)
      wl_pointer_send_frame(res);
 }
 
-/* How many canvas pixels one surface-local unit of this client covers. */
-E_API int
-e_comp_wl_client_scale_get(const E_Client *ec EINA_UNUSED)
+/* The scale outputs start at. Not e_scale, which magnifies E's own widgets
+ * and may be set on any display to make them readable: wl_output.scale
+ * tells clients the display has that many pixels per logical unit, and a
+ * client told 2 on a 1080p panel lays itself out for 960x540. Not guessed
+ * from EDID either, whose physical size is often wrong or missing.
+ * E_WL_OUTPUT_SCALE sets it, which is also what lets a scale above 1 be
+ * tried without HiDPI hardware. */
+static int
+_e_comp_wl_output_scale_default(void)
 {
+   const char *s = getenv("E_WL_OUTPUT_SCALE");
+   int scale = s ? atoi(s) : 1;
+
+   return (scale > 0) ? scale : 1;
+}
+
+static int
+_e_comp_wl_output_scale_get(const E_Comp_Wl_Output *output)
+{
+   return (output->scale >= 1.0) ? (int)(output->scale + 0.5) : 1;
+}
+
+/* How many canvas pixels one surface-local unit of this client covers:
+ * the scale of the output of its zone. */
+E_API int
+e_comp_wl_client_scale_get(const E_Client *ec)
+{
+   E_Comp_Wl_Output *output;
+   Eina_List *l;
+
+   if ((!ec) || (!ec->zone)) return 1;
+   /* E_Zone.output is also written by e_comp_x_randr.c and wl_drm, with
+    * their own types: only read it once it is known to be ours. */
+   EINA_LIST_FOREACH(e_comp_wl->outputs, l, output)
+     {
+        if (output == ec->zone->output)
+          return _e_comp_wl_output_scale_get(output);
+     }
    return 1;
 }
 
@@ -3364,7 +3398,7 @@ _e_comp_wl_output_state_send(E_Comp_Wl_Output *output, struct wl_resource *resou
                            output->model ?: "", output->transform);
 
    if (version >= WL_OUTPUT_SCALE_SINCE_VERSION)
-     wl_output_send_scale(resource, output->scale);
+     wl_output_send_scale(resource, _e_comp_wl_output_scale_get(output));
 
    /* 3 == preferred + current */
    wl_output_send_mode(resource, 3, output->w, output->h, output->refresh);
@@ -4001,10 +4035,7 @@ e_comp_wl_output_init(const char *id, const char *make, const char *model,
                            4, output, _e_comp_wl_cb_output_bind);
 
         output->resources = NULL;
-        /* Not e_scale: wl_surface.set_buffer_scale is not honoured, so a
-         * client believing a scale of 2 attaches buffers we paint at
-         * twice the size. */
-        output->scale = 1;
+        output->scale = _e_comp_wl_output_scale_default();
 
         zone->output = output;
      }
@@ -4019,9 +4050,6 @@ e_comp_wl_output_init(const char *id, const char *make, const char *model,
    output->refresh = refresh * 1000;
    output->subpixel = subpixel;
    output->transform = transform;
-
-   if (output->scale <= 0)
-     output->scale = e_scale;
 
    /* Before wl_output.done, which closes the update for xdg_output too. */
    e_comp_wl_extension_xdg_output_update(output);

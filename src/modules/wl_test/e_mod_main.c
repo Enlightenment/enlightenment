@@ -356,6 +356,29 @@ _wl_test_cb_get_pixel(struct wl_client *client EINA_UNUSED, struct wl_resource *
 }
 
 static void
+_wl_test_cb_output_scale_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t zone, int32_t scale)
+{
+   E_Comp_Wl_Output *output;
+   E_Zone *z = e_comp_zone_number_get(zone);
+   Eina_List *l;
+
+   if (!z) return;
+   EINA_LIST_FOREACH(e_comp_wl->outputs, l, output)
+     {
+        if (output != z->output) continue;
+        output->scale = scale;
+        /* Sends the new state to every client bound to the output. */
+        e_comp_wl_output_init(output->id, output->make, output->model,
+                              output->x, output->y, output->w, output->h,
+                              output->phys_width, output->phys_height,
+                              output->refresh / 1000, output->subpixel,
+                              output->transform, zone);
+        return;
+     }
+   ERR("wl_test: zone %u has no wl_output", zone);
+}
+
+static void
 _wl_test_cb_get_screensaver(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
 {
    wl_test_send_screensaver(resource, e_screensaver_on_get());
@@ -642,6 +665,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_screensaver,
    _wl_test_cb_key_modified,
    _wl_test_cb_get_pixel,
+   _wl_test_cb_output_scale_set,
 };
 
 static void
@@ -675,7 +699,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 9,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 10,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
