@@ -84,6 +84,7 @@ wl_protocol_tests = [
   ['touch-moving-surface', 'test_touch_moving_surface.c'],
   ['pointer-axis120', 'test_pointer_axis120.c'],
   ['popup-dismiss', 'test_popup_dismiss.c'],
+  ['popup-nested-dismiss', 'test_popup_nested_dismiss.c'],
   ['xdg-tiled', 'test_xdg_tiled.c'],
   ['popup-reposition', 'test_popup_reposition.c'],
   ['xdg-toplevel-v6', 'test_xdg_toplevel_v6.c'],

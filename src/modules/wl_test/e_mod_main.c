@@ -461,11 +461,15 @@ _input_move_post(int device, int x, int y)
 
 /* ecore_event_add queues, so until a posted motion has been dispatched evas
  * still reports the position from before it. A button pressed in between
- * must use the posted position, or it clicks where the pointer used to be. */
+ * must use the posted position, or it clicks where the pointer used to be.
+ * So must one during a popup grab: e_comp_wl_grab_client_mouse_move()
+ * moves the pointer without telling evas, as only the popup may see it. */
 static void
 _pointer_xy_get(int *x, int *y)
 {
-   if (_posted_pending)
+   E_Client *ec = e_client_focused_get();
+
+   if (_posted_pending || (ec && e_comp_wl_client_is_grabbed(ec)))
      {
         *x = _posted_x;
         *y = _posted_y;
