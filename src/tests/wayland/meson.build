@@ -79,6 +79,7 @@ wl_protocol_tests = [
   ['pointer-focus', 'test_pointer_focus.c'],
   ['subsurface-position', 'test_subsurface_position.c'],
   ['subsurface-input', 'test_subsurface_input.c'],
+  ['subsurface-restack', 'test_subsurface_restack.c'],
   ['window-geometry', 'test_window_geometry.c'],
   ['remap', 'test_remap.c'],
   ['configure-size', 'test_configure_size.c'],
