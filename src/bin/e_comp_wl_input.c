@@ -87,8 +87,9 @@ _e_comp_wl_input_pointer_cb_cursor_set(struct wl_client *client EINA_UNUSED, str
    if (!ec) return;
    ptr->cursor_set = 1;
    ptr->cursor = ec;
-   ptr->offset.x = x;
-   ptr->offset.y = y;
+   /* The hotspot is in the cursor surface's own surface-local units. */
+   ptr->offset.x = x * e_comp_wl_client_scale_get(ec);
+   ptr->offset.y = y * e_comp_wl_client_scale_get(ec);
    if (ec->comp_data->pending.input)
      eina_tiler_clear(ec->comp_data->pending.input);
    else

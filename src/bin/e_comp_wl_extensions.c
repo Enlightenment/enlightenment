@@ -1852,6 +1852,7 @@ e_comp_wl_extension_relative_motion_event(uint64_t time_usec, double dx, double 
    E_Client *focused;
    struct wl_client *wc;
    uint32_t hi, lo;
+   int scale;
 
    focused = e_client_focused_get();
    if ((!focused) || e_object_is_del(E_OBJECT(focused)) || (!focused->mouse.in)) return;
@@ -1862,11 +1863,14 @@ e_comp_wl_extension_relative_motion_event(uint64_t time_usec, double dx, double 
    hi = time_usec >> 32;
    lo = (uint32_t)time_usec;
 
+   /* dx and dy are in the units of wl_pointer.motion; the unaccelerated
+    * motion is in device units. */
+   scale = e_comp_wl_client_scale_get(focused);
    EINA_LIST_FOREACH(e_comp_wl->extensions->zwp_relative_pointer_manager_v1.resources, l, res)
      {
         if (wl_resource_get_client(res) != wc) continue;
-        zwp_relative_pointer_v1_send_relative_motion(res, hi, lo, wl_fixed_from_double(dx),
-          wl_fixed_from_double(dy), wl_fixed_from_double(dx_unaccel), wl_fixed_from_double(dy_unaccel));
+        zwp_relative_pointer_v1_send_relative_motion(res, hi, lo, wl_fixed_from_double(dx / scale),
+          wl_fixed_from_double(dy / scale), wl_fixed_from_double(dx_unaccel), wl_fixed_from_double(dy_unaccel));
      }
 }
 
@@ -1885,6 +1889,8 @@ e_comp_wl_extension_pointer_constraints_commit(E_Client *ec)
              c->region = c->pending;
              c->pending = NULL;
              c->pending_region = 0;
+             if (c->region)
+               e_comp_wl_region_scale(&c->region, e_comp_wl_client_scale_get(ec));
           }
         if (c->pending_xy)
           {
@@ -1892,6 +1898,8 @@ e_comp_wl_extension_pointer_constraints_commit(E_Client *ec)
                free(c->pointer_xy);
              c->pointer_xy = c->pending_xy;
              c->pending_xy = NULL;
+             c->pointer_xy->x *= e_comp_wl_client_scale_get(ec);
+             c->pointer_xy->y *= e_comp_wl_client_scale_get(ec);
           }
      }
    /* a newly committed region can be what makes a constraint eligible */

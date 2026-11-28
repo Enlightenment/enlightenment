@@ -380,7 +380,7 @@ static void
 _e_comp_wl_data_source_toplevel_carry(E_Comp_Wl_Data_Source *source)
 {
    E_Client *ec = source->toplevel;
-   int x, y;
+   int x, y, scale;
 
    if (!ec) return;
    if ((e_object_is_del(E_OBJECT(ec))) || (!ec->comp_data->mapped))
@@ -392,8 +392,9 @@ _e_comp_wl_data_source_toplevel_carry(E_Comp_Wl_Data_Source *source)
    evas_pointer_canvas_xy_get(e_comp->evas, &x, &y);
    /* The offset is relative to the window geometry, which is inside the
     * surface that e_client_util_move_without_frame() places. */
-   e_client_util_move_without_frame(ec, x - source->toplevel_x - ec->comp_data->shell.window.x,
-                                    y - source->toplevel_y - ec->comp_data->shell.window.y);
+   scale = e_comp_wl_client_scale_get(ec);
+   e_client_util_move_without_frame(ec, x - (source->toplevel_x * scale) - ec->comp_data->shell.window.x,
+                                    y - (source->toplevel_y * scale) - ec->comp_data->shell.window.y);
 }
 
 static void
@@ -1041,7 +1042,7 @@ e_comp_wl_data_device_send_enter(E_Client *ec)
 {
    struct wl_resource *data_device_res = NULL, *offer_res = NULL;
    uint32_t serial;
-   int x, y;
+   wl_fixed_t x, y;
 
    if (e_client_has_xwindow(ec) &&
        e_client_has_xwindow(e_comp_wl->drag_client))
@@ -1109,12 +1110,12 @@ e_comp_wl_data_device_send_enter(E_Client *ec)
         return;
      }
 #endif
-   x = e_comp_wl->ptr.x - e_comp_wl->selection.target->client.x;
-   y = e_comp_wl->ptr.y - e_comp_wl->selection.target->client.y;
+   e_comp_wl_surface_coord_from_canvas(e_comp_wl->selection.target,
+                                       e_comp_wl->ptr.x, e_comp_wl->ptr.y,
+                                       &x, &y);
    serial = wl_display_next_serial(e_comp_wl->wl.disp);
    wl_data_device_send_enter(data_device_res, serial, ec->comp_data->surface,
-                             wl_fixed_from_int(x), wl_fixed_from_int(y),
-                             offer_res);
+                             x, y, offer_res);
 }
 
 E_API void
