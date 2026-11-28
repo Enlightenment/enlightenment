@@ -3269,6 +3269,8 @@ _e_comp_wl_client_cb_del(void *data EINA_UNUSED, E_Client *ec)
      wl_resource_set_user_data(ec->comp_data->shortcuts_inhibitor, NULL);
    if (ec->comp_data->viewport_resource)
      wl_resource_set_user_data(ec->comp_data->viewport_resource, NULL);
+   if (ec->comp_data->fractional_scale_resource)
+     wl_resource_set_user_data(ec->comp_data->fractional_scale_resource, NULL);
    _e_comp_wl_touch_points_drop(ec);
 
    /* remove sub list */

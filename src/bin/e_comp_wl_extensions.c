@@ -14,6 +14,7 @@
 #include "presentation-time-server-protocol.h"
 #include "keyboard-shortcuts-inhibit-unstable-v1-server-protocol.h"
 #include "viewporter-server-protocol.h"
+#include "fractional-scale-v1-server-protocol.h"
 
 /* mutter uses 32, seems reasonable */
 #define HANDLE_LEN 32
@@ -1800,6 +1801,89 @@ static const struct wp_viewporter_interface _e_wp_viewporter_interface =
    _e_wp_viewporter_cb_get_viewport,
 };
 
+/* wp_fractional_scale_v1 tells a surface the scale to draw at, in 120ths;
+ * the client then shows its buffer through a wp_viewport destination.
+ * Output scales are whole numbers in E, so this is always a multiple of
+ * 120. The user data is the E_Client, NULL once the surface is gone. */
+static void
+_e_fractional_scale_send(E_Client *ec)
+{
+   if (!ec->comp_data->fractional_scale_resource) return;
+   wp_fractional_scale_v1_send_preferred_scale(ec->comp_data->fractional_scale_resource,
+                                               e_comp_wl_client_scale_get(ec) * 120);
+}
+
+static void
+_e_wp_fractional_scale_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_wp_fractional_scale_cb_resource_destroy(struct wl_resource *resource)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+
+   if (ec) ec->comp_data->fractional_scale_resource = NULL;
+}
+
+static const struct wp_fractional_scale_v1_interface _e_wp_fractional_scale_v1_interface =
+{
+   _e_wp_fractional_scale_cb_destroy,
+};
+
+static void
+_e_wp_fractional_scale_manager_v1_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_wp_fractional_scale_manager_v1_cb_get_fractional_scale(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *surface)
+{
+   E_Client *ec = wl_resource_get_user_data(surface);
+   struct wl_resource *res;
+
+   if ((ec) && (ec->comp_data->fractional_scale_resource))
+     {
+        wl_resource_post_error(resource,
+                               WP_FRACTIONAL_SCALE_MANAGER_V1_ERROR_FRACTIONAL_SCALE_EXISTS,
+                               "the surface already has a fractional scale");
+        return;
+     }
+   res = wl_resource_create(client, &wp_fractional_scale_v1_interface,
+                            wl_resource_get_version(resource), id);
+   if (!res)
+     {
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+   wl_resource_set_implementation(res, &_e_wp_fractional_scale_v1_interface, ec,
+                                  _e_wp_fractional_scale_cb_resource_destroy);
+   if (!ec) return;
+   ec->comp_data->fractional_scale_resource = res;
+   _e_fractional_scale_send(ec);
+}
+
+static const struct wp_fractional_scale_manager_v1_interface _e_wp_fractional_scale_manager_v1_interface =
+{
+   _e_wp_fractional_scale_manager_v1_cb_destroy,
+   _e_wp_fractional_scale_manager_v1_cb_get_fractional_scale,
+};
+
+/* Another zone may be another output, with another scale. The comp_data
+ * of an X window is not E_Comp_Wl_Client_Data. */
+static Eina_Bool
+_e_fractional_scale_cb_zone_set(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
+{
+   E_Event_Client_Zone_Set *ev = event;
+
+   if ((!e_object_is_del(E_OBJECT(ev->ec))) &&
+       (e_pixmap_type_get(ev->ec->pixmap) == E_PIXMAP_TYPE_WL))
+     _e_fractional_scale_send(ev->ec);
+   return ECORE_CALLBACK_RENEW;
+}
+
 #define GLOBAL_BIND_CB(NAME, IFACE, ...) \
 static void \
 _e_comp_wl_##NAME##_cb_bind(struct wl_client *client, void *data EINA_UNUSED, uint32_t version, uint32_t id) \
@@ -1829,6 +1913,7 @@ GLOBAL_BIND_CB(xdg_activation_v1, xdg_activation_v1_interface)
 GLOBAL_BIND_CB(zwp_idle_inhibit_manager_v1, zwp_idle_inhibit_manager_v1_interface)
 GLOBAL_BIND_CB(zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibit_manager_v1_interface)
 GLOBAL_BIND_CB(wp_viewporter, wp_viewporter_interface)
+GLOBAL_BIND_CB(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface)
 GLOBAL_BIND_CB(wp_presentation, wp_presentation_interface,
      wp_presentation_send_clock_id(res, CLOCK_MONOTONIC);
 )
@@ -1938,10 +2023,12 @@ e_comp_wl_extensions_init(void)
    GLOBAL_CREATE_OR_RETURN(wp_presentation, wp_presentation_interface, 1);
    GLOBAL_CREATE_OR_RETURN(zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_viewporter, wp_viewporter_interface, 1);
+   GLOBAL_CREATE_OR_RETURN(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface, 1);
    if (!e_comp_wl_text_input_init()) return EINA_FALSE;
    e_comp_wl_privileges_init();
 
    ecore_event_handler_add(ECORE_WL2_EVENT_SYNC_DONE, _dmabuf_add, NULL);
+   ecore_event_handler_add(E_EVENT_CLIENT_ZONE_SET, _e_fractional_scale_cb_zone_set, NULL);
 
    e_client_hook_add(E_CLIENT_HOOK_MOVE_BEGIN, _e_comp_wl_extensions_client_move_begin, NULL);
    e_client_hook_add(E_CLIENT_HOOK_MOVE_END, _e_comp_wl_extensions_client_move_end, NULL);

@@ -716,6 +716,7 @@ static const WlcsExtensionDescriptor _extensions[] =
    { "wl_output", 2 },
    { "wl_data_device_manager", 3 },
    { "wp_viewporter", 1 },
+   { "wp_fractional_scale_manager_v1", 1 },
    { "xdg_wm_base", 6 },
    { "zxdg_shell_v6", 1 },
    { "wl_shell", 1 },

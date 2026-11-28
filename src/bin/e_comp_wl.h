@@ -192,6 +192,10 @@ typedef struct E_Comp_Wl_Extension_Data
    struct
      {
         struct wl_global *global;
+     } wp_fractional_scale_manager_v1;
+   struct
+     {
+        struct wl_global *global;
      } zwp_keyboard_shortcuts_inhibit_manager_v1;
 } E_Comp_Wl_Extension_Data;
 
@@ -398,8 +402,10 @@ struct _E_Comp_Wl_Client_Data
    int buffer_transform;
    E_Comp_Wl_Viewport viewport;
    int surface_w, surface_h;
-   /* The surface's wp_viewport: there is at most one. */
+   /* The surface's wp_viewport and wp_fractional_scale_v1: there is at
+    * most one of each. */
    struct wl_resource *viewport_resource;
+   struct wl_resource *fractional_scale_resource;
 
    Eina_List *frames;
    /* wp_presentation_feedback of the committed content, which is waiting
