@@ -80,6 +80,7 @@ wl_protocol_tests = [
   ['subsurface-position', 'test_subsurface_position.c'],
   ['subsurface-input', 'test_subsurface_input.c'],
   ['window-geometry', 'test_window_geometry.c'],
+  ['remap', 'test_remap.c'],
   ['configure-size', 'test_configure_size.c'],
   ['touch-moving-surface', 'test_touch_moving_surface.c'],
   ['pointer-axis120', 'test_pointer_axis120.c'],

@@ -2248,7 +2248,8 @@ _e_comp_wl_surface_cb_attach(struct wl_client *client, struct wl_resource *resou
 
    if (!(ec = wl_resource_get_user_data(resource))) return;
    if (e_object_is_del(E_OBJECT(ec))) return;
-   if (ec->comp_data->need_xdg_configure)
+   /* A null buffer maps nothing, and an unmapped surface may attach one. */
+   if ((buffer_resource) && (ec->comp_data->need_xdg_configure))
      {
 #ifdef E_TESTS
         if (!_e_comp_wl_test_stand_in_for_initial_commit(ec))
