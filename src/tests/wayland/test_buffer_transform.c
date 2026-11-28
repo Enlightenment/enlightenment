@@ -160,16 +160,42 @@ _size_check(Ctx *ctx, struct wl_surface *surface, int w, int h,
              w, h);
 }
 
+/* Checks the size and the pixels of the 200x100 buffer shown under a
+ * transform. */
+static void
+_shown_check(Ctx *ctx, struct wl_surface *surface, int transform,
+             const char *step)
+{
+   uint32_t colors[4] = { TL, TR, BL, BR };
+   int i, x, y, w, h, bx, by;
+   char what[96];
+
+   w = (transform & 1) ? 100 : 200;
+   h = (transform & 1) ? 200 : 100;
+   snprintf(what, sizeof(what), "transform %d, %s", transform, step);
+   _size_check(ctx, surface, w, h, what);
+   tk_surface_geometry(ctx->tk, surface, &x, &y, NULL, NULL);
+   for (i = 0; i < 4; i++)
+     {
+        int sx = (i & 1) ? (3 * w / 4) : (w / 4);
+        int sy = (i & 2) ? (3 * h / 4) : (h / 4);
+
+        _buffer_coord(transform, w, h, sx, sy, &bx, &by);
+        snprintf(what, sizeof(what), "transform %d, %s, at %d,%d",
+                 transform, step, sx, sy);
+        _pixel_wait(ctx, x + sx, y + sy,
+                    colors[((by >= 50) * 2) + (bx >= 100)], what);
+     }
+}
+
 int
 main(void)
 {
-   uint32_t colors[4] = { TL, TR, BL, BR };
    struct xdg_surface *xdg_surface;
    struct xdg_toplevel *toplevel;
    struct wl_surface *surface;
    Ctx ctx = { 0 };
-   int transform, frame, i, x, y, w, h, bx, by;
-   char what[64];
+   int transform, frame;
 
    ctx.tk = tk_connect(PROG);
    ctx.tester = tk_bind(ctx.tk, &wl_test_interface, 9);
@@ -202,24 +228,15 @@ main(void)
         wl_surface_commit(surface);
         tk_settle(ctx.tk);
         tk_expect(ctx.tk, APP_ID);
-
-        w = (transform & 1) ? 100 : 200;
-        h = (transform & 1) ? 200 : 100;
-        snprintf(what, sizeof(what), "transform %d, frame %d", transform, frame);
-        _size_check(&ctx, surface, w, h, what);
-        tk_surface_geometry(ctx.tk, surface, &x, &y, NULL, NULL);
-        for (i = 0; i < 4; i++)
-          {
-             int sx = (i & 1) ? (3 * w / 4) : (w / 4);
-             int sy = (i & 2) ? (3 * h / 4) : (h / 4);
-
-             _buffer_coord(transform, w, h, sx, sy, &bx, &by);
-             snprintf(what, sizeof(what), "transform %d, frame %d, at %d,%d",
-                      transform, frame, sx, sy);
-             _pixel_wait(&ctx, x + sx, y + sy,
-                         colors[((by >= 50) * 2) + (bx >= 100)], what);
-          }
+        _shown_check(&ctx, surface, transform, frame ? "frame 1" : "frame 0");
      }
+
+   /* A transform applies to the buffer already attached too. */
+   wl_surface_set_buffer_transform(surface, WL_OUTPUT_TRANSFORM_NORMAL);
+   wl_surface_commit(surface);
+   tk_settle(ctx.tk);
+   _shown_check(&ctx, surface, WL_OUTPUT_TRANSFORM_NORMAL,
+                "without a new buffer");
 
    wl_surface_set_buffer_transform(surface, WL_OUTPUT_TRANSFORM_FLIPPED_270 + 1);
    if (tk_protocol_error(ctx.tk, NULL) != WL_SURFACE_ERROR_INVALID_TRANSFORM)

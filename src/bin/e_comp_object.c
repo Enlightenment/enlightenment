@@ -4206,8 +4206,15 @@ e_comp_object_content_size_set(Evas_Object *obj, int w, int h)
 EINTERN void
 e_comp_object_content_orient_set(Evas_Object *obj, Evas_Image_Orient orient)
 {
+   Eina_List *l;
+   Evas_Object *o;
+
    API_ENTRY;
+   if (cw->content_orient == orient) return;
    cw->content_orient = orient;
+   if (cw->obj) _e_comp_object_content_orient_apply(cw, cw->obj);
+   EINA_LIST_FOREACH(cw->obj_mirror, l, o)
+     _e_comp_object_content_orient_apply(cw, o);
 }
 
 /* mark an object as dirty and setup damages */
