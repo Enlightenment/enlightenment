@@ -3943,6 +3943,10 @@ _e_comp_x_hook_client_fetch(void *d EINA_UNUSED, E_Client *ec)
                was_here = 0;
              // if we managed this before, then use WM_STATE not initial state
              if (was_here) ec->icccm.state = ecore_x_icccm_state_get(win);
+             /* WM_HINTS' state is the one to map a window in: once it is
+              * mapped, WM_STATE is E's. Elementary sets it to Iconic before
+              * asking to be minimised with WM_CHANGE_STATE. */
+             if (!ec->new_client) ec->icccm.state = state;
              if (ec->new_client)
                {
                   /* clients may unset iconic state when no wm is present */
@@ -3958,10 +3962,7 @@ _e_comp_x_hook_client_fetch(void *d EINA_UNUSED, E_Client *ec)
                   else
                     {
                        ec->visible = 1;
-                       ec->changes.visible = ec->new_client;
-                       if ((!ec->new_client) &&
-                         (ec->icccm.state == ECORE_X_WINDOW_STATE_HINT_NORMAL))
-                         evas_object_show(ec->frame);
+                       ec->changes.visible = 1;
                     }
                }
              ec->icccm.accepts_focus = accepts_focus;

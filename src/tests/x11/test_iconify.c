@@ -1,8 +1,9 @@
 /* Minimise a window, as a client asks with ICCCM's WM_CHANGE_STATE: it
  * must end up Iconic and gone from the screen, whether it is asked once
- * the window is shown or while E is still showing it. What is on the
- * screen is read back from the root window, where E composites, with each
- * window filled with a colour nothing else on the screen has.
+ * the window is shown, while E is still showing it, or after E has read
+ * WM_HINTS saying Iconic, as elementary sets them before asking. What is
+ * on the screen is read back from the root window, where E composites,
+ * with each window filled with a colour nothing else on the screen has.
  *
  * Getting the window back is not tested here: elementary asks for it with
  * _NET_ACTIVE_WINDOW, which the test profile's activation policy ignores,
@@ -100,13 +101,19 @@ _expect_iconic(Evas_Object *win, int x, int y, const char *what)
 int
 main(int argc, char **argv)
 {
-   Evas_Object *shown, *showing;
-   int px, py, qx, qy;
+   Evas_Object *shown, *showing, *hinted;
+   Ecore_X_Window hinted_win;
+   int px, py, qx, qy, hx, hy;
 
    xtk_init(argc, argv, "test-x11-iconify");
    shown = _marked_window_add(50, 50, "iconify once shown");
    evas_object_show(shown);
+   hinted = _marked_window_add(50, 350, "iconify with an iconic hint");
+   evas_object_show(hinted);
    xtk_settle(1.0);
+   xtk_content_point(hinted, W / 2, H / 2, &hx, &hy);
+   if (_screen_pixel(hx, hy) != MARK)
+     xtk_fail("the hinted window is not on the screen before minimising");
    xtk_content_point(shown, W / 2, H / 2, &px, &py);
    if (_screen_pixel(px, py) != MARK)
      xtk_fail("the window is not on the screen before minimising: 0x%06x",
@@ -119,8 +126,18 @@ main(int argc, char **argv)
    _expect_iconic(shown, px, py, "once shown");
    _expect_iconic(showing, qx, qy, "while being shown");
 
+   /* WM_HINTS' state only says how to map a window. */
+   hinted_win = elm_win_xwindow_get(hinted);
+   ecore_x_icccm_hints_set(hinted_win, EINA_TRUE, ECORE_X_WINDOW_STATE_HINT_ICONIC,
+                           0, 0, 0, 0, EINA_FALSE);
+   xtk_settle(1.0);
+   ecore_x_icccm_iconic_request_send(hinted_win, ecore_x_window_root_first_get());
+   xtk_settle(3.0);
+   _expect_iconic(hinted, hx, hy, "after its hint said Iconic");
+
    printf("test-x11-iconify: ok\n");
    evas_object_del(showing);
+   evas_object_del(hinted);
    xtk_shutdown(shown);
    return 0;
 }
