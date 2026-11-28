@@ -4734,6 +4734,7 @@ e_comp_wl_notidle(void)
           (0.3, _e_comp_wl_screensaver_eval_cb, NULL);
      }
    E_FREE_FUNC(screensaver_idle_timer, ecore_timer_del);
+   if (saver_inhibit) return;
    timeout = e_screensaver_timeout_get(EINA_TRUE);
    if (timeout > 0)
      screensaver_idle_timer = ecore_timer_add
@@ -4755,6 +4756,4 @@ e_comp_wl_screensaver_inhibit(Eina_Bool inhibit)
    if (inhibit == saver_inhibit) return;
    saver_inhibit = inhibit;
    e_comp_wl_notidle();
-   if (inhibit)
-     E_FREE_FUNC(screensaver_idle_timer, ecore_timer_del);
 }

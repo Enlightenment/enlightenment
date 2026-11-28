@@ -1,7 +1,9 @@
 /* zwp_idle_inhibitor_v1 keeps the screensaver off only while its surface
- * is visible. */
+ * is visible. A drag and drop keeps it off until it ends, even with the
+ * pointer still. */
 #include <stdio.h>
 #include <time.h>
+#include <linux/input-event-codes.h>
 
 #include "e_wl_testkit.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
@@ -79,10 +81,14 @@ main(void)
 {
    struct zwp_idle_inhibit_manager_v1 *manager;
    struct zwp_idle_inhibitor_v1 *inhibitor;
+   struct wl_data_device_manager *ddm;
+   struct wl_data_device *device;
+   struct wl_data_source *source;
    struct wl_surface *bare;
    Tk_Toplevel *top;
    Saver saver;
    unsigned int id;
+   int x, y;
 
    saver.tk = tk_connect(PROG);
    saver.tester = tk_bind(saver.tk, &wl_test_interface, 7);
@@ -123,6 +129,23 @@ main(void)
    _saver_wait(&saver, 1, "the inhibiting surface is destroyed");
    zwp_idle_inhibitor_v1_destroy(inhibitor);
    tk_sync(saver.tk);
+
+   ddm = tk_bind(saver.tk, &wl_data_device_manager_interface, 3);
+   device = wl_data_device_manager_get_data_device(ddm, tk_bind(saver.tk, &wl_seat_interface, 1));
+   source = wl_data_device_manager_create_data_source(ddm);
+   wl_data_source_offer(source, "text/plain");
+   wl_data_source_set_actions(source, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+   tk_surface_geometry(saver.tk, tk_toplevel_surface(top), &x, &y, NULL, NULL);
+   tk_pointer_warp(saver.tk, x + 20, y + 20);
+   _saver_wait(&saver, 0, "input wakes the screen");
+   tk_pointer_button(saver.tk, BTN_LEFT, 1);
+   tk_sync(saver.tk);
+   wl_data_device_start_drag(device, source, tk_toplevel_surface(top), NULL, 0);
+   tk_sync(saver.tk);
+   tk_pointer_warp(saver.tk, x + 40, y + 40);
+   _saver_stays_off(&saver, "a drag in progress, once the pointer stopped");
+   tk_pointer_button(saver.tk, BTN_LEFT, 0);
+   _saver_wait(&saver, 1, "the drag is over");
 
    tk_disconnect(saver.tk);
    printf(PROG ": ok\n");
