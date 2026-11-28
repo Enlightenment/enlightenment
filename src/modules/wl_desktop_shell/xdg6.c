@@ -640,7 +640,8 @@ _e_xdg_toplevel_cb_fullscreen_set(struct wl_client *client EINA_UNUSED, struct w
      }
 
    if (ec->lock_user_fullscreen) return;
-   if (output_resource)
+   /* The wl_output of a removed output has no data, and names no zone. */
+   if ((output_resource) && (wl_resource_get_user_data(output_resource)))
      {
         Eina_List *l;
         E_Zone *zone;

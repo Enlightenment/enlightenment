@@ -91,6 +91,7 @@ wl_protocol_tests = [
   ['xdg-decoration', 'test_xdg_decoration.c'],
   ['shm-truncate', 'test_shm_truncate.c'],
   ['output', 'test_output.c'],
+  ['output-remove', 'test_output_remove.c'],
   ['buffer-scale', 'test_buffer_scale.c'],
   ['output-scale', 'test_output_scale.c'],
   ['buffer-transform', 'test_buffer_transform.c'],

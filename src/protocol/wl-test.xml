@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="10">
+  <interface name="wl_test" version="11">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -371,6 +371,14 @@
       </description>
       <arg name="zone" type="uint" summary="index of the zone"/>
       <arg name="scale" type="int"/>
+    </request>
+
+    <request name="output_remove" since="11">
+      <description summary="remove the output of a zone made by zone_add">
+        Reaches E the way a monitor being turned off does. output_configure
+        brings it back.
+      </description>
+      <arg name="zone" type="uint" summary="index of a zone from zone_add"/>
     </request>
   </interface>
 </protocol>

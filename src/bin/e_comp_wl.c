@@ -3885,6 +3885,31 @@ e_comp_wl_surface_create_signal_get(void)
    return e_comp_wl->signals.surface.create;
 }
 
+/* The wl_output and xdg_output objects of a freed output stay valid for
+ * their clients, and do nothing. */
+static void
+_e_comp_wl_output_resources_forget(E_Comp_Wl_Output *output)
+{
+   struct wl_resource *resource;
+
+   EINA_LIST_FREE(output->resources, resource)
+     wl_resource_set_user_data(resource, NULL);
+   EINA_LIST_FREE(output->xdg_outputs, resource)
+     wl_resource_set_user_data(resource, NULL);
+}
+
+static void
+_e_comp_wl_output_free(E_Comp_Wl_Output *output)
+{
+   _e_comp_wl_output_resources_forget(output);
+   if (output->id) eina_stringshare_del(output->id);
+   if (output->make) eina_stringshare_del(output->make);
+   if (output->model) eina_stringshare_del(output->model);
+   eina_stringshare_del(output->name);
+   eina_stringshare_del(output->description);
+   free(output);
+}
+
 /* internal functions */
 EINTERN void
 e_comp_wl_shutdown(void)
@@ -3892,15 +3917,7 @@ e_comp_wl_shutdown(void)
    E_Comp_Wl_Output *output;
 
    EINA_LIST_FREE(e_comp_wl->outputs, output)
-     {
-        if (output->id) eina_stringshare_del(output->id);
-        if (output->make) eina_stringshare_del(output->make);
-        if (output->model) eina_stringshare_del(output->model);
-        eina_list_free(output->xdg_outputs);
-        eina_stringshare_del(output->name);
-        eina_stringshare_del(output->description);
-        free(output);
-     }
+     _e_comp_wl_output_free(output);
 
    /* free handlers */
    E_FREE_LIST(handlers, ecore_event_handler_del);
@@ -4212,24 +4229,32 @@ e_comp_wl_output_init(const char *id, const char *make, const char *model,
    return EINA_TRUE;
 }
 
+/* A client that has not seen the global go may still bind it until it is
+ * destroyed. */
+static Eina_Bool
+_e_comp_wl_output_destroy_cb(void *data)
+{
+   E_Comp_Wl_Output *output = data;
+
+   wl_global_destroy(output->global);
+   _e_comp_wl_output_free(output);
+   return ECORE_CALLBACK_CANCEL;
+}
+
 E_API void
 e_comp_wl_output_remove(const char *id)
 {
    E_Comp_Wl_Output *output;
+   E_Zone *zone;
+   Eina_List *l;
 
    output = _e_comp_wl_output_get(e_comp_wl->outputs, id);
-   if (output)
-     {
-        e_comp_wl->outputs = eina_list_remove(e_comp_wl->outputs, output);
-
-        /* wl_global_destroy(output->global); */
-
-        /* eina_stringshare_del(output->id); */
-        /* eina_stringshare_del(output->make); */
-        /* eina_stringshare_del(output->model); */
-
-        /* free(output); */
-     }
+   if (!output) return;
+   e_comp_wl->outputs = eina_list_remove(e_comp_wl->outputs, output);
+   EINA_LIST_FOREACH(e_comp->zones, l, zone)
+     if (zone->output == output) zone->output = NULL;
+   wl_global_remove(output->global);
+   ecore_timer_loop_add(5.0, _e_comp_wl_output_destroy_cb, output);
 }
 
 /* Set while e_comp_wl_key_inject runs, to keep a key out of the grab it

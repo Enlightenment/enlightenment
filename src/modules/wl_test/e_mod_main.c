@@ -379,6 +379,15 @@ _wl_test_cb_output_scale_set(struct wl_client *client EINA_UNUSED, struct wl_res
 }
 
 static void
+_wl_test_cb_output_remove(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t zone)
+{
+   char id[32];
+
+   snprintf(id, sizeof(id), "e-test-%u", zone);
+   e_comp_wl_output_remove(id);
+}
+
+static void
 _wl_test_cb_get_screensaver(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
 {
    wl_test_send_screensaver(resource, e_screensaver_on_get());
@@ -666,6 +675,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_key_modified,
    _wl_test_cb_get_pixel,
    _wl_test_cb_output_scale_set,
+   _wl_test_cb_output_remove,
 };
 
 static void
@@ -699,7 +709,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 10,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 11,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

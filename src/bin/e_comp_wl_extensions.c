@@ -1113,7 +1113,7 @@ _e_zxdg_output_v1_cb_unbind(struct wl_resource *resource)
 {
    E_Comp_Wl_Output *output = wl_resource_get_user_data(resource);
 
-   output->xdg_outputs = eina_list_remove(output->xdg_outputs, resource);
+   if (output) output->xdg_outputs = eina_list_remove(output->xdg_outputs, resource);
 }
 
 /* The logical rectangle is in the units of wl_surface coordinates. E's canvas
@@ -1164,6 +1164,8 @@ _e_zxdg_output_manager_v1_cb_xdg_output_get(struct wl_client *client, struct wl_
      }
    wl_resource_set_implementation(res, &_e_zxdg_output_v1_interface, output,
                                   _e_zxdg_output_v1_cb_unbind);
+   /* Of a removed output. */
+   if (!output) return;
    output->xdg_outputs = eina_list_append(output->xdg_outputs, res);
 
    _e_zxdg_output_v1_geometry_send(output, res);
