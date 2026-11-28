@@ -1521,32 +1521,51 @@ _e_comp_wl_cb_mouse_move(void *d EINA_UNUSED, int t EINA_UNUSED, Ecore_Event_Mou
    return ECORE_CALLBACK_RENEW;
 }
 
+/* evas turns an image by rebuilding it from its pixels, and a native
+ * surface (dmabuf) has none, so such a buffer is shown as it is. */
+static int
+_e_comp_wl_buffer_transform_get(const E_Client *ec)
+{
+   if (!e_pixmap_is_pixels(ec->pixmap)) return WL_OUTPUT_TRANSFORM_NORMAL;
+   return ec->comp_data->buffer_transform;
+}
+
+/* The client applied the transform to its content, so the buffer is shown
+ * with the inverse: a turn the other way, and a flip is its own inverse. */
+static Evas_Image_Orient
+_e_comp_wl_buffer_transform_orient(int transform)
+{
+   switch (transform)
+     {
+      case WL_OUTPUT_TRANSFORM_90: return EVAS_IMAGE_ORIENT_90;
+      case WL_OUTPUT_TRANSFORM_180: return EVAS_IMAGE_ORIENT_180;
+      case WL_OUTPUT_TRANSFORM_270: return EVAS_IMAGE_ORIENT_270;
+      case WL_OUTPUT_TRANSFORM_FLIPPED: return EVAS_IMAGE_FLIP_HORIZONTAL;
+      case WL_OUTPUT_TRANSFORM_FLIPPED_90: return EVAS_IMAGE_FLIP_TRANSPOSE;
+      case WL_OUTPUT_TRANSFORM_FLIPPED_180: return EVAS_IMAGE_FLIP_VERTICAL;
+      case WL_OUTPUT_TRANSFORM_FLIPPED_270: return EVAS_IMAGE_FLIP_TRANSVERSE;
+      default: return EVAS_IMAGE_ORIENT_NONE;
+     }
+}
+
 static void
 _e_comp_wl_surface_state_size_update(E_Client *ec, E_Comp_Wl_Surface_State *state)
 {
    Eina_Rectangle *window;
-   /* double scale = 0.0; */
+   int w, h, transform;
 
-   /* scale = e_comp_wl->output.scale; */
-   /* switch (e_comp_wl->output.transform) */
-   /*   { */
-   /*    case WL_OUTPUT_TRANSFORM_90: */
-   /*    case WL_OUTPUT_TRANSFORM_270: */
-   /*    case WL_OUTPUT_TRANSFORM_FLIPPED_90: */
-   /*    case WL_OUTPUT_TRANSFORM_FLIPPED_270: */
-   /*      w = ec->comp_data->buffer_ref.buffer->h / scale; */
-   /*      h = ec->comp_data->buffer_ref.buffer->w / scale; */
-   /*      break; */
-   /*    default: */
-   /*      w = ec->comp_data->buffer_ref.buffer->w / scale; */
-   /*      h = ec->comp_data->buffer_ref.buffer->h / scale; */
-   /*      break; */
-   /*   } */
-
-   if (!e_pixmap_size_get(ec->pixmap, &state->bw, &state->bh)) return;
+   if (!e_pixmap_size_get(ec->pixmap, &w, &h)) return;
+   transform = _e_comp_wl_buffer_transform_get(ec);
+   /* The odd transforms are a quarter turn. */
+   if (transform & 1)
+     state->bw = h, state->bh = w;
+   else
+     state->bw = w, state->bh = h;
    state->bw = (state->bw / ec->comp_data->buffer_scale) * e_comp_wl_client_scale_get(ec);
    state->bh = (state->bh / ec->comp_data->buffer_scale) * e_comp_wl_client_scale_get(ec);
    e_comp_object_content_size_set(ec->frame, state->bw, state->bh);
+   e_comp_object_content_orient_set(ec->frame,
+                                    _e_comp_wl_buffer_transform_orient(transform));
    if (e_client_has_xwindow(ec) || e_comp_object_frame_exists(ec->frame)) return;
    window = &ec->comp_data->shell.window;
    if (window->x || window->y || window->w || window->h)
@@ -1581,6 +1600,7 @@ _e_comp_wl_surface_state_init(E_Comp_Wl_Surface_State *state)
      _e_comp_wl_surface_state_cb_buffer_destroy;
    state->sx = state->sy = 0;
    state->buffer_scale = 1;
+   state->buffer_transform = WL_OUTPUT_TRANSFORM_NORMAL;
 
    state->input = NULL;
 
@@ -1702,6 +1722,7 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
 
    ec->comp_data->in_commit = 1;
    ec->comp_data->buffer_scale = state->buffer_scale;
+   ec->comp_data->buffer_transform = state->buffer_transform;
    if (ec->ignored && ec->comp_data->shell.surface)
      {
         EC_CHANGED(ec);
@@ -1973,7 +1994,20 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
    e_comp_wl_presentation_feedback_commit(ec, &state->presentation_feedbacks);
 
    /* put state damages into surface */
-   if ((!e_comp->nocomp) && (ec->frame))
+   if ((!e_comp->nocomp) && (ec->frame) &&
+       (_e_comp_wl_buffer_transform_get(ec) != WL_OUTPUT_TRANSFORM_NORMAL))
+     {
+        int pw = 0, ph = 0;
+
+        /* Damage is in the turned buffer: redraw all of it. */
+        EINA_LIST_FREE(state->buffer_damages, dmg)
+          eina_rectangle_free(dmg);
+        EINA_LIST_FREE(state->damages, dmg)
+          eina_rectangle_free(dmg);
+        e_pixmap_size_get(ec->pixmap, &pw, &ph);
+        e_comp_object_damage(ec->frame, 0, 0, pw, ph);
+     }
+   else if ((!e_comp->nocomp) && (ec->frame))
      {
         int scale = ec->comp_data->buffer_scale;
 
@@ -1993,6 +2027,10 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
    /* put state opaque into surface */
    if (state->opaque)
      {
+        /* Only a hint, and in surface coordinates that a turned buffer
+         * does not share: drop it. */
+        if (_e_comp_wl_buffer_transform_get(ec) != WL_OUTPUT_TRANSFORM_NORMAL)
+          eina_tiler_clear(state->opaque);
         if (!eina_tiler_empty(state->opaque))
           {
              Eina_Rectangle *rect;
@@ -2324,9 +2362,22 @@ _e_comp_wl_surface_cb_commit(struct wl_client *client EINA_UNUSED, struct wl_res
 }
 
 static void
-_e_comp_wl_surface_cb_buffer_transform_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, int32_t transform EINA_UNUSED)
+_e_comp_wl_surface_cb_buffer_transform_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t transform)
 {
-   /* DBG("Surface Buffer Transform: %d", wl_resource_get_id(resource)); */
+   E_Client *ec;
+
+   if (!(ec = wl_resource_get_user_data(resource))) return;
+   if (e_object_is_del(E_OBJECT(ec))) return;
+
+   if ((transform < WL_OUTPUT_TRANSFORM_NORMAL) ||
+       (transform > WL_OUTPUT_TRANSFORM_FLIPPED_270))
+     {
+        wl_resource_post_error(resource, WL_SURFACE_ERROR_INVALID_TRANSFORM,
+                               "buffer transform %d is not a wl_output.transform",
+                               transform);
+        return;
+     }
+   ec->comp_data->pending.buffer_transform = transform;
 }
 
 static void
@@ -2655,6 +2706,7 @@ _e_comp_wl_subsurface_commit_to_cache(E_Client *ec)
                                                   cdata->pending.buffer_damages);
    cdata->pending.buffer_damages = NULL;
    sdata->cached.buffer_scale = cdata->pending.buffer_scale;
+   sdata->cached.buffer_transform = cdata->pending.buffer_transform;
 
    if (cdata->pending.new_attach)
      {

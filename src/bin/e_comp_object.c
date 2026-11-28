@@ -75,6 +75,8 @@ typedef struct _E_Comp_Object
    /* The size a Wayland surface is shown at, which a buffer scale makes
     * differ from its buffer; 0x0 is the pixmap size. */
    int                  content_w, content_h;
+   /* How a Wayland buffer is turned to be shown the right way up. */
+   Evas_Image_Orient    content_orient;
 
    Eina_Stringshare   *frame_theme;
    Eina_Stringshare   *frame_name;
@@ -916,6 +918,14 @@ _e_comp_object_setup(E_Comp_Object *cw)
      }
 }
 
+/* A native surface has no pixels for evas to turn. */
+static void
+_e_comp_object_content_orient_apply(E_Comp_Object *cw, Evas_Object *o)
+{
+   if (cw->native) return;
+   evas_object_image_orient_set(o, cw->content_orient);
+}
+
 static void
 _e_comp_object_mirror_pixels_get(void *data, Evas_Object *obj)
 {
@@ -945,6 +955,7 @@ _e_comp_object_mirror_pixels_get(void *data, Evas_Object *obj)
    if (cw->native) return;
 
    evas_object_image_data_set(obj, e_pixmap_image_data_get(cw->ec->pixmap));
+   _e_comp_object_content_orient_apply(cw, obj);
 }
 
 /////////////////////////////////////////////
@@ -4192,6 +4203,13 @@ e_comp_object_content_size_set(Evas_Object *obj, int w, int h)
    cw->content_h = h;
 }
 
+EINTERN void
+e_comp_object_content_orient_set(Evas_Object *obj, Evas_Image_Orient orient)
+{
+   API_ENTRY;
+   cw->content_orient = orient;
+}
+
 /* mark an object as dirty and setup damages */
 E_API void
 e_comp_object_dirty(Evas_Object *obj)
@@ -4406,6 +4424,7 @@ e_comp_object_render(Evas_Object *obj)
 end:
    eina_iterator_free(it);
    evas_object_image_data_set(cw->obj, cw->blanked ? NULL : pix);
+   _e_comp_object_content_orient_apply(cw, cw->obj);
    _e_comp_object_alpha_set(cw);
 
    E_FREE_FUNC(cw->pending_updates, eina_tiler_free);

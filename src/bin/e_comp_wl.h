@@ -86,6 +86,7 @@ struct _E_Comp_Wl_Surface_State
    Eina_List *presentation_feedbacks;
    Eina_Tiler *input, *opaque;
    int buffer_scale;
+   int buffer_transform;
    Eina_Bool new_attach E_BITFIELD;
    Eina_Bool has_data E_BITFIELD;
 };
@@ -376,9 +377,10 @@ struct _E_Comp_Wl_Client_Data
      } shell;
 
    E_Comp_Wl_Surface_State pending;
-   /* The wl_surface.set_buffer_scale in effect, and the surface size the
-    * last commit worked out, in canvas pixels. */
+   /* The wl_surface.set_buffer_scale and set_buffer_transform in effect,
+    * and the surface size the last commit worked out, in canvas pixels. */
    int buffer_scale;
+   int buffer_transform;
    int surface_w, surface_h;
 
    Eina_List *frames;

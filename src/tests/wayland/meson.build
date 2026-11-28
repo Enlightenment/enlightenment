@@ -90,6 +90,7 @@ wl_protocol_tests = [
   ['output', 'test_output.c'],
   ['buffer-scale', 'test_buffer_scale.c'],
   ['output-scale', 'test_output_scale.c'],
+  ['buffer-transform', 'test_buffer_transform.c'],
   ['activation', 'test_activation.c'],
   ['activation-expiry', 'test_activation.c',
    {'E_TEST_ACTIVATION_TOKEN_LIFETIME': '1'}],
