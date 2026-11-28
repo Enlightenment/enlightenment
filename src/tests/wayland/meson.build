@@ -99,6 +99,8 @@ wl_protocol_tests = [
   ['text-input', 'test_text_input.c'],
   ['input-method-keyboard', 'test_input_method_keyboard.c'],
   ['input-popup', 'test_input_popup.c'],
+  ['input-popup-scale', 'test_input_popup.c',
+   {'E_WL_OUTPUT_SCALE': '2'}],
   ['privileges', 'test_privileges.c',
    {'PATH': meson.current_build_dir()}],
   ['client-iconify', 'test_client_iconify.c',

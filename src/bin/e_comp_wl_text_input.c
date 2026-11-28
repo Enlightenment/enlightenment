@@ -429,11 +429,15 @@ _e_input_popup_place(Input_Popup *ip)
    E_Client *ec = ip->ec, *focus = wl_resource_get_user_data(_focus_surface);
    const Text_Input_State *st = &_active_ti->current;
    int cx, cy, x, y, zx, zy, zw, zh;
+   int fscale = e_comp_wl_client_scale_get(focus);
+   int pscale = e_comp_wl_client_scale_get(ec);
 
-   cx = focus->client.x + st->cursor_x;
-   cy = focus->client.y + st->cursor_y;
+   /* The cursor is in the focused window's surface-local units, and the
+    * rectangle goes to the popup in its own. */
+   cx = focus->client.x + (st->cursor_x * fscale);
+   cy = focus->client.y + (st->cursor_y * fscale);
    x = cx;
-   y = cy + st->cursor_h;
+   y = cy + (st->cursor_h * fscale);
    e_zone_useful_geometry_get(focus->zone, &zx, &zy, &zw, &zh);
    if (x + ec->w > zx + zw) x = zx + zw - ec->w;
    if (x < zx) x = zx;
@@ -441,8 +445,10 @@ _e_input_popup_place(Input_Popup *ip)
    if (y + ec->h > zy + zh) y = zy + zh - ec->h;
    if (y < zy) y = zy;
    e_client_util_move_without_frame(ec, x, y);
-   zwp_input_popup_surface_v2_send_text_input_rectangle(ip->res, cx - x, cy - y,
-                                                        st->cursor_w, st->cursor_h);
+   zwp_input_popup_surface_v2_send_text_input_rectangle(ip->res, (cx - x) / pscale,
+                                                        (cy - y) / pscale,
+                                                        (st->cursor_w * fscale) / pscale,
+                                                        (st->cursor_h * fscale) / pscale);
 }
 
 static void
