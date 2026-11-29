@@ -1,5 +1,6 @@
 /* wp_fractional_scale_v1: a surface is told the scale of its output as
- * soon as it asks, and again when it moves to an output of another scale.
+ * soon as it asks, and again when it moves to an output of another scale
+ * or the scale of its output changes.
  * A client that follows it draws its buffer at that scale and shows it
  * through a viewport destination, one buffer pixel per screen pixel. */
 #define _GNU_SOURCE 1
@@ -146,6 +147,10 @@ main(void)
    ctx.preferred = 0;
    wl_test_move_surface(tester, surface, 1200, 100);
    _preferred_wait(&ctx, 120, "moved to an output of scale 1");
+
+   ctx.preferred = 0;
+   wl_test_output_scale_set(tester, 1, 3);
+   _preferred_wait(&ctx, 360, "its output now of scale 3");
 
    wp_fractional_scale_manager_v1_get_fractional_scale(manager, surface);
    if (tk_protocol_error(ctx.tk, NULL) !=

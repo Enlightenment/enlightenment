@@ -416,6 +416,8 @@ struct _E_Comp_Wl_Client_Data
     * most one of each. */
    struct wl_resource *viewport_resource;
    struct wl_resource *fractional_scale_resource;
+   /* The preferred_scale last sent on it, in 120ths. */
+   int fractional_scale;
 
    Eina_List *frames;
    /* wp_presentation_feedback of the committed content, which is waiting
@@ -541,6 +543,7 @@ E_API Eina_Bool e_comp_wl_grab_client_mouse_move(const Ecore_Event_Mouse_Move *e
 E_API Eina_Bool e_comp_wl_grab_client_mouse_button(const Ecore_Event_Mouse_Button *ev);
 
 EINTERN void e_comp_wl_extension_xdg_output_update(E_Comp_Wl_Output *output);
+EINTERN void e_comp_wl_extension_fractional_scale_update(E_Client *ec);
 /* Each wp_presentation_feedback ends with exactly one of presented or
  * discarded. These take the list, leave it empty and destroy the
  * resources. */

@@ -1812,8 +1812,17 @@ static void
 _e_fractional_scale_send(E_Client *ec)
 {
    if (!ec->comp_data->fractional_scale_resource) return;
+   ec->comp_data->fractional_scale = e_comp_wl_client_scale_get(ec) * 120;
    wp_fractional_scale_v1_send_preferred_scale(ec->comp_data->fractional_scale_resource,
-                                               e_comp_wl_client_scale_get(ec) * 120);
+                                               ec->comp_data->fractional_scale);
+}
+
+/* The window's scale may have changed. */
+EINTERN void
+e_comp_wl_extension_fractional_scale_update(E_Client *ec)
+{
+   if (e_comp_wl_client_scale_get(ec) * 120 == ec->comp_data->fractional_scale) return;
+   _e_fractional_scale_send(ec);
 }
 
 static void
@@ -1873,19 +1882,6 @@ static const struct wp_fractional_scale_manager_v1_interface _e_wp_fractional_sc
    _e_wp_fractional_scale_manager_v1_cb_destroy,
    _e_wp_fractional_scale_manager_v1_cb_get_fractional_scale,
 };
-
-/* Another zone may be another output, with another scale. The comp_data
- * of an X window is not E_Comp_Wl_Client_Data. */
-static Eina_Bool
-_e_fractional_scale_cb_zone_set(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
-{
-   E_Event_Client_Zone_Set *ev = event;
-
-   if ((!e_object_is_del(E_OBJECT(ev->ec))) &&
-       (e_pixmap_type_get(ev->ec->pixmap) == E_PIXMAP_TYPE_WL))
-     _e_fractional_scale_send(ev->ec);
-   return ECORE_CALLBACK_RENEW;
-}
 
 /* wp_single_pixel_buffer_v1: a 1x1 wl_buffer of one colour, made by E
  * and not shared with the client, which stretches it with a wp_viewport.
@@ -2102,7 +2098,6 @@ e_comp_wl_extensions_init(void)
    e_comp_wl_privileges_init();
 
    ecore_event_handler_add(ECORE_WL2_EVENT_SYNC_DONE, _dmabuf_add, NULL);
-   ecore_event_handler_add(E_EVENT_CLIENT_ZONE_SET, _e_fractional_scale_cb_zone_set, NULL);
 
    e_client_hook_add(E_CLIENT_HOOK_MOVE_BEGIN, _e_comp_wl_extensions_client_move_begin, NULL);
    e_client_hook_add(E_CLIENT_HOOK_MOVE_END, _e_comp_wl_extensions_client_move_end, NULL);

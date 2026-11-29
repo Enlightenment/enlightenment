@@ -1639,6 +1639,7 @@ _e_comp_wl_client_rescale(E_Client *ec)
    E_Client *sec;
    Eina_List *l;
 
+   e_comp_wl_extension_fractional_scale_update(ec);
    if (e_pixmap_usable_get(ec->pixmap))
      {
         memset(&state, 0, sizeof(state));
