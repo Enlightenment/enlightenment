@@ -73,6 +73,7 @@ wl_protocol_tests = [
   ['seat-capabilities', 'test_seat_capabilities.c'],
   ['dialog-focus', 'test_dialog_focus.c'],
   ['buffer-release', 'test_buffer_release.c'],
+  ['buffer-hold', 'test_buffer_hold.c'],
   ['client-move', 'test_client_move.c'],
   ['pointer-frame', 'test_pointer_frame.c'],
   ['surface-unmap', 'test_surface_unmap.c'],

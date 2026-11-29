@@ -49,13 +49,16 @@ struct _E_Pixmap
 #endif
 
 #ifdef HAVE_WAYLAND
+   /* The current buffer, NULL when there is none or it was destroyed. */
    E_Comp_Wl_Buffer *buffer;
+   /* The two buffers this pixmap holds, each until another takes its place:
+    * the last one attached, and the one whose pixels are being drawn. Either
+    * may have been destroyed by its client, and may still be on screen. */
+   E_Comp_Wl_Buffer *attached_buffer;
    E_Comp_Wl_Buffer *held_buffer;
    struct wl_listener buffer_destroy_listener;
-   struct wl_listener held_buffer_destroy_listener;
    void *data;
    Eina_Rectangle opaque;
-   Eina_List *busy_list;
 #endif
 
    Eina_Bool usable E_BITFIELD;
@@ -83,18 +86,6 @@ _e_pixmap_cb_buffer_destroy(struct wl_listener *listener, void *data EINA_UNUSED
    wl_list_remove(&cp->buffer_destroy_listener.link);
    wl_list_init(&cp->buffer_destroy_listener.link);
    cp->buffer_destroy_listener.notify = NULL;
-}
-
-static void
-_e_pixmap_cb_held_buffer_destroy(struct wl_listener *listener, void *data EINA_UNUSED)
-{
-   E_Pixmap *cp;
-
-   cp = container_of(listener, E_Pixmap, held_buffer_destroy_listener);
-   cp->held_buffer = NULL;
-   wl_list_remove(&cp->held_buffer_destroy_listener.link);
-   wl_list_init(&cp->held_buffer_destroy_listener.link);
-   cp->held_buffer_destroy_listener.notify = NULL;
 }
 #endif
 
@@ -179,41 +170,20 @@ _e_pixmap_wl_resource_release(E_Comp_Wl_Buffer *buffer)
 }
 
 static void
-_e_pixmap_wayland_buffer_release(E_Pixmap *cp, E_Comp_Wl_Buffer *buffer)
+_e_pixmap_wayland_held_release(E_Pixmap *cp)
 {
-   if (!buffer) return;
-
-   if (buffer->busy == 1)
-     cp->busy_list = eina_list_remove(cp->busy_list, buffer);
-   _e_pixmap_wl_resource_release(buffer);
+   if (!cp->held_buffer) return;
+   cp->data = NULL;
+   _e_pixmap_wl_resource_release(cp->held_buffer);
+   cp->held_buffer = NULL;
 }
 
 static void
-_e_pixmap_wayland_image_clear(E_Pixmap *cp)
+_e_pixmap_wayland_attached_release(E_Pixmap *cp)
 {
-   EINA_SAFETY_ON_NULL_RETURN(cp);
-
-   if (cp->busy_list)
-     {
-        E_Comp_Wl_Buffer *buffer;
-
-        /* The release path sends wl_buffer.release when busy reaches 0. */
-        EINA_LIST_FREE(cp->busy_list, buffer)
-          _e_pixmap_wl_resource_release(buffer);
-     }
-
-   if (!cp->held_buffer) return;
-   if (!cp->held_buffer->pool) return;
-
-   _e_pixmap_wayland_buffer_release(cp, cp->held_buffer);
-   if (cp->held_buffer_destroy_listener.notify)
-     {
-        wl_list_remove(&cp->held_buffer_destroy_listener.link);
-        cp->held_buffer_destroy_listener.notify = NULL;
-     }
-
-   cp->data = NULL;
-   cp->held_buffer = NULL;
+   if (!cp->attached_buffer) return;
+   _e_pixmap_wl_resource_release(cp->attached_buffer);
+   cp->attached_buffer = NULL;
 }
 #endif
 
@@ -254,18 +224,13 @@ _e_pixmap_free(E_Pixmap *cp)
         break;
       case E_PIXMAP_TYPE_WL:
 #ifdef HAVE_WAYLAND
-        _e_pixmap_wayland_image_clear(cp);
         if (cp->buffer_destroy_listener.notify)
           {
              wl_list_remove(&cp->buffer_destroy_listener.link);
              cp->buffer_destroy_listener.notify = NULL;
           }
-        /* _e_pixmap_wayland_image_clear() can return before unlinking it. */
-        if (cp->held_buffer_destroy_listener.notify)
-          {
-             wl_list_remove(&cp->held_buffer_destroy_listener.link);
-             cp->held_buffer_destroy_listener.notify = NULL;
-          }
+        _e_pixmap_wayland_held_release(cp);
+        _e_pixmap_wayland_attached_release(cp);
 #endif
         break;
       default:
@@ -749,28 +714,25 @@ e_pixmap_resource_set(E_Pixmap *cp, void *resource)
 #ifdef HAVE_WAYLAND
    if (cp->buffer == resource) return;
 
-   if (cp->buffer && resource)
-     _e_pixmap_wayland_buffer_release(cp, cp->buffer);
-
    if (cp->buffer_destroy_listener.notify)
      {
         wl_list_remove(&cp->buffer_destroy_listener.link);
         cp->buffer_destroy_listener.notify = NULL;
      }
    cp->buffer = resource;
+   /* A null attach keeps the last buffer, which is drawn while the window
+    * is animated away. */
    if (!cp->buffer) return;
    cp->buffer_destroy_listener.notify = _e_pixmap_cb_buffer_destroy;
    wl_signal_add(&cp->buffer->destroy_signal,
                  &cp->buffer_destroy_listener);
 
+   if (cp->attached_buffer == cp->buffer) return;
+   _e_pixmap_wayland_attached_release(cp);
    if (cp->buffer->dmabuf_buffer)
      linux_dmabuf_buffer_ref(cp->buffer->dmabuf_buffer);
    cp->buffer->busy++;
-   if (cp->buffer->busy > 0)
-     {
-        cp->busy_list = eina_list_remove(cp->busy_list, cp->buffer);
-        cp->busy_list = eina_list_append(cp->busy_list, cp->buffer);
-     }
+   cp->attached_buffer = cp->buffer;
 #else
    (void)resource;
 #endif
@@ -816,22 +778,18 @@ _e_pixmap_scanout_handler(void *data, Evas_Native_Surface_Status status)
         if (buffer->dmabuf_buffer)
           linux_dmabuf_buffer_ref(buffer->dmabuf_buffer);
         buffer->busy++;
-        // XXX: fixme - handle cp->busy_list
         break;
       case EVAS_NATIVE_SURFACE_STATUS_SCANOUT_OFF:
         // busy--
-        // XXX: fixme - handle cp->busy_list
         _e_pixmap_wl_resource_release(buffer);
         break;
       case EVAS_NATIVE_SURFACE_STATUS_PLANE_ASSIGN:
         if (buffer->dmabuf_buffer)
           linux_dmabuf_buffer_ref(buffer->dmabuf_buffer);
-        // XXX: fixme - handle cp->busy_list
         buffer->busy++;
         break;
       case EVAS_NATIVE_SURFACE_STATUS_PLANE_RELEASE:
         // busy--
-        // XXX: fixme - handle cp->busy_list
         _e_pixmap_wl_resource_release(buffer);
         break;
      }
@@ -1009,35 +967,33 @@ e_pixmap_image_refresh(E_Pixmap *cp)
         {
            if (cp->held_buffer == cp->buffer) return EINA_TRUE;
 
-           if (cp->held_buffer) _e_pixmap_wayland_image_clear(cp);
-
            /* This catches the case where a client (*cough* xwayland)
-            * deletes a buffer we haven't released
-            */
+            * deletes a buffer we haven't released. What is held stays
+            * drawn until there is something to replace it. */
            if (!cp->buffer) return EINA_FALSE;
+
+           _e_pixmap_wayland_held_release(cp);
 
            if (cp->buffer->single_pixel)
              cp->data = &cp->buffer->pixel;
            else if (!cp->buffer->shm_buffer) return EINA_TRUE;
 
            cp->held_buffer = cp->buffer;
-           if (!cp->held_buffer) return EINA_TRUE;
 
            if (cp->held_buffer->shm_buffer)
              {
-                cp->held_buffer->pool =
-                  wl_shm_buffer_ref_pool(cp->held_buffer->shm_buffer);
-                e_comp_wl_shm_guard_add(cp->held_buffer->pool, cp->held_buffer);
+                /* Another hold may have taken the pool already, and the
+                 * buffer gives it back only once. */
+                if (!cp->held_buffer->pool)
+                  {
+                     cp->held_buffer->pool =
+                       wl_shm_buffer_ref_pool(cp->held_buffer->shm_buffer);
+                     e_comp_wl_shm_guard_add(cp->held_buffer->pool,
+                                             cp->held_buffer);
+                  }
                 cp->data = wl_shm_buffer_get_data(cp->buffer->shm_buffer);
              }
            cp->held_buffer->busy++;
-           cp->held_buffer_destroy_listener.notify =
-             _e_pixmap_cb_held_buffer_destroy;
-
-           if (cp->held_buffer_destroy_listener.link.next)
-             wl_list_remove(&cp->held_buffer_destroy_listener.link);
-           wl_signal_add(&cp->held_buffer->destroy_signal,
-                         &cp->held_buffer_destroy_listener);
            return EINA_TRUE;
         }
 #endif
