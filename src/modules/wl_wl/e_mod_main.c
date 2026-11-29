@@ -27,11 +27,6 @@ _cb_sync_done(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
      ecore_wl2_input_pointer_set(input, NULL, 0, 0);
    eina_iterator_free(it);
 
-   if (!ecore_wl2_display_dmabuf_get(e_comp_wl->wl.client_disp))
-     e_comp_wl->dmabuf_disable = EINA_TRUE;
-   else
-     e_comp_wl->dmabuf_proxy = EINA_TRUE;
-
    return ECORE_CALLBACK_PASS_ON;
 }
 

@@ -2017,8 +2017,7 @@ _dmabuf_add(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
    if (ev->display != e_comp_wl->wl.client_disp)
      return ECORE_CALLBACK_PASS_ON;
 
-   /* Proxy not supported yet */
-   if (!(e_comp_wl->dmabuf_disable || e_comp_wl->dmabuf_proxy))
+   if (!e_comp_wl->dmabuf_disable)
      linux_dmabuf_setup(e_comp_wl->wl.disp);
 
    return ECORE_CALLBACK_PASS_ON;

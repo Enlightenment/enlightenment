@@ -360,7 +360,6 @@ struct _E_Comp_Wl_Data
    Eina_List *efl_wls;
 
    Eina_Bool dmabuf_disable E_BITFIELD;
-   Eina_Bool dmabuf_proxy E_BITFIELD;
 };
 
 struct _E_Comp_Wl_Client_Data
