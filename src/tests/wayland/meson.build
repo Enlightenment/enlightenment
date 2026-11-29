@@ -152,19 +152,21 @@ endforeach
 # gbm is only used to make the buffers.
 dep_gbm = dependency('gbm', required: false)
 if dep_gbm.found()
-  test('wl-dmabuf-alpha',
-    find_program('run-gl.sh'),
-    args: [executable('test_wl_dmabuf_alpha',
-      ['test_dmabuf_alpha.c', tk_src, test_proto_src],
-      dependencies: [dependency('wayland-client'), dep_gbm],
-    )],
-    env: wl_test_env,
-    suite: 'gl',
-    # Two compositors on GL. Alongside the other tests, startup can outlast
-    # E's main loop watchdog.
-    is_parallel: false,
-    timeout: 180,
-  )
+  foreach t : ['alpha', 'reuse']
+    test('wl-dmabuf-' + t,
+      find_program('run-gl.sh'),
+      args: [executable('test_wl_dmabuf_' + t,
+        ['test_dmabuf_' + t + '.c', tk_src, test_proto_src],
+        dependencies: [dependency('wayland-client'), dep_gbm],
+      )],
+      env: wl_test_env,
+      suite: 'gl',
+      # Two compositors on GL. Alongside the other tests, startup can outlast
+      # E's main loop watchdog.
+      is_parallel: false,
+      timeout: 180,
+    )
+  endforeach
 endif
 
 # X clients of the compositor's own Xwayland, so the xwayland module is
