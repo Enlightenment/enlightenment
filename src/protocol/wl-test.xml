@@ -350,8 +350,8 @@
     <request name="get_pixel" since="9">
       <description summary="read a pixel of the composited screen">
         Renders the canvas and answers with a pixel event, so that a test
-        can check what E drew and not only where. Only the buffer backend
-        has pixels to read; elsewhere the answer is 0.
+        can check what E drew and not only where. The answer is 0 outside
+        the canvas, or when it cannot be read.
       </description>
       <arg name="x" type="int"/>
       <arg name="y" type="int"/>

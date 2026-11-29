@@ -340,18 +340,65 @@ _wl_test_cb_key_modified(struct wl_client *client EINA_UNUSED, struct wl_resourc
    e_comp_wl_input_keyboard_event_generate(keyname, modifiers, !pressed);
 }
 
+typedef struct
+{
+   Evas_Object *snapshot;
+   unsigned int argb;
+} Wl_Test_Pixel;
+
+static void
+_wl_test_cb_render_post(void *data, Evas *e EINA_UNUSED, void *event EINA_UNUSED)
+{
+   Wl_Test_Pixel *pixel = data;
+   const unsigned int *pixels;
+
+   pixels = evas_object_image_data_get(pixel->snapshot, 0);
+   if (pixels) pixel->argb = pixels[0];
+}
+
+/* A GL canvas has no buffer to read, so render once with a snapshot of the
+ * pixel on top, as the shot module does. */
+static unsigned int
+_wl_test_pixel_snapshot(int x, int y)
+{
+   Wl_Test_Pixel pixel = { 0 };
+
+   pixel.snapshot = evas_object_image_filled_add(e_comp->evas);
+   evas_object_pass_events_set(pixel.snapshot, 1);
+   evas_object_layer_set(pixel.snapshot, EVAS_LAYER_MAX);
+   evas_object_image_snapshot_set(pixel.snapshot, 1);
+   evas_object_geometry_set(pixel.snapshot, x, y, 1, 1);
+   evas_object_show(pixel.snapshot);
+   evas_object_image_data_update_add(pixel.snapshot, 0, 0, 1, 1);
+   evas_object_image_pixels_dirty_set(pixel.snapshot, 1);
+   evas_event_callback_add(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                           _wl_test_cb_render_post, &pixel);
+   ecore_evas_manual_render(e_comp->ee);
+   evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                _wl_test_cb_render_post, &pixel);
+   evas_object_del(pixel.snapshot);
+
+   return pixel.argb;
+}
+
 static void
 _wl_test_cb_get_pixel(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t x, int32_t y)
 {
-   const unsigned int *pixels = NULL;
+   const unsigned int *pixels;
    unsigned int argb = 0;
    int w, h;
 
    ecore_evas_geometry_get(e_comp->ee, NULL, NULL, &w, &h);
-   if (!strcmp(ecore_evas_engine_name_get(e_comp->ee), "buffer"))
-     pixels = ecore_evas_buffer_pixels_get(e_comp->ee);
-   if (pixels && (x >= 0) && (y >= 0) && (x < w) && (y < h))
-     argb = pixels[(y * w) + x];
+   if ((x >= 0) && (y >= 0) && (x < w) && (y < h))
+     {
+        if (!strcmp(ecore_evas_engine_name_get(e_comp->ee), "buffer"))
+          {
+             pixels = ecore_evas_buffer_pixels_get(e_comp->ee);
+             if (pixels) argb = pixels[(y * w) + x];
+          }
+        else
+          argb = _wl_test_pixel_snapshot(x, y);
+     }
    wl_test_send_pixel(resource, x, y, argb);
 }
 

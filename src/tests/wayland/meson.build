@@ -147,6 +147,26 @@ foreach t: wl_protocol_tests
   )
 endforeach
 
+# Drawing a client's dmabuf takes a GL canvas on a real GPU, which no backend
+# above has: run-gl.sh nests E in a headless Weston, and skips without one.
+# gbm is only used to make the buffers.
+dep_gbm = dependency('gbm', required: false)
+if dep_gbm.found()
+  test('wl-dmabuf-alpha',
+    find_program('run-gl.sh'),
+    args: [executable('test_wl_dmabuf_alpha',
+      ['test_dmabuf_alpha.c', tk_src, test_proto_src],
+      dependencies: [dependency('wayland-client'), dep_gbm],
+    )],
+    env: wl_test_env,
+    suite: 'gl',
+    # Two compositors on GL. Alongside the other tests, startup can outlast
+    # E's main loop watchdog.
+    is_parallel: false,
+    timeout: 180,
+  )
+endif
+
 # X clients of the compositor's own Xwayland, so the xwayland module is
 # loaded as well, and the client speaks X through ecore_x. One program, run
 # once per scenario.
