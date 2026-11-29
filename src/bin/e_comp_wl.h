@@ -111,6 +111,8 @@ struct _E_Comp_Wl_Subsurf_Data
 
    E_Client *parent;
 
+   /* In the parent's surface-local units, which its scale turns into
+    * canvas pixels wherever the subsurface is placed. */
    struct
      {
         int x, y;

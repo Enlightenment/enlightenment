@@ -320,6 +320,33 @@ _size_check(Ctx *ctx, struct wl_surface *surface, int w, int h,
              w, h);
 }
 
+/* E learns that a window moved to another zone through an event of its
+ * main loop, so a new scale may take more than one round trip to show. The
+ * window must not commit meanwhile: what is checked is that E rescales what
+ * the client already drew. */
+static void
+_rescale_wait(Ctx *ctx, struct wl_surface *sub, int w, int h,
+              const char *what)
+{
+   struct timespec step = { 0, 50000000 };
+   int i, x, y, sw, sh, sx, sy, subw, subh;
+
+   for (i = 0; i < TK_WAIT_SECONDS * 20; i++)
+     {
+        tk_surface_geometry(ctx->tk, ctx->surface, &x, &y, &sw, &sh);
+        tk_surface_geometry(ctx->tk, sub, &sx, &sy, &subw, &subh);
+        /* The subsurface is 20x10 at 10,5, both in surface-local units. */
+        if ((sw == w) && (sh == h) && (subw * 100 == w * 20) &&
+            (subh * 50 == h * 10) && ((sx - x) * 100 == w * 10) &&
+            ((sy - y) * 50 == h * 5))
+          return;
+        nanosleep(&step, NULL);
+     }
+   tk_fail(ctx->tk, "%s: the window is %dx%d, wanted %dx%d, with a %dx%d "
+           "subsurface at %d,%d in it", what, sw, sh, w, h, subw, subh,
+           sx - x, sy - y);
+}
+
 static void
 _pointer_check(Ctx *ctx, int x, int y, double sx, double sy, const char *what)
 {
@@ -481,11 +508,12 @@ main(void)
    wl_test_zone_add(ctx.tester, 1024, 0, 800, 600);
    tk_sync(ctx.tk);
    wl_test_move_surface(ctx.tester, ctx.surface, 1200, 100);
-   tk_sync(ctx.tk);
-   wl_surface_commit(ctx.surface);
-   tk_settle(ctx.tk);
-   _size_check(&ctx, ctx.surface, 100, 50,
-               "a buffer of scale 2 moved to an output of scale 1");
+   _rescale_wait(&ctx, sub, 100, 50,
+                 "a buffer of scale 2 moved to an output of scale 1");
+
+   /* And when the scale of its output changes under it. */
+   wl_test_output_scale_set(ctx.tester, 1, 3);
+   _rescale_wait(&ctx, sub, 300, 150, "its output now of scale 3");
 
    tk_disconnect(ctx.tk);
    printf(PROG ": ok\n");

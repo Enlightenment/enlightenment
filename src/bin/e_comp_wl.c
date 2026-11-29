@@ -984,6 +984,17 @@ _e_comp_wl_evas_cb_restack(void *data, Evas *e EINA_UNUSED, Evas_Object *obj EIN
    _e_comp_wl_subsurface_stack_sync(ec);
 }
 
+/* A subsurface at its offset in its parent. */
+static void
+_e_comp_wl_subsurface_move(E_Client *ec)
+{
+   E_Comp_Wl_Subsurf_Data *sdata = ec->comp_data->sub.data;
+   int scale = e_comp_wl_client_scale_get(sdata->parent);
+
+   evas_object_move(ec->frame, sdata->parent->client.x + (sdata->position.x * scale),
+                    sdata->parent->client.y + (sdata->position.y * scale));
+}
+
 static void
 _e_comp_wl_evas_cb_move(void *data, Evas *e EINA_UNUSED, Evas_Object *obj EINA_UNUSED, void *event_info EINA_UNUSED)
 {
@@ -995,8 +1006,7 @@ _e_comp_wl_evas_cb_move(void *data, Evas *e EINA_UNUSED, Evas_Object *obj EINA_U
    EINA_LIST_FOREACH(ec->comp_data->sub.list, l, sec)
      {
         if (!sec->comp_data->sub.data->position.set)
-          evas_object_move(sec->frame, ec->client.x + sec->comp_data->sub.data->position.x,
-                           ec->client.y + sec->comp_data->sub.data->position.y);
+          _e_comp_wl_subsurface_move(sec);
      }
    _e_comp_wl_surface_outputs_update(ec);
 
@@ -1617,6 +1627,55 @@ _e_comp_wl_surface_state_size_update(E_Client *ec, E_Comp_Wl_Surface_State *stat
                                       (window->y + window->h) - state->bh);
    else
      e_comp_object_frame_geometry_set(ec->frame, 0, 0, 0, 0);
+}
+
+/* A window's output scale changes when it moves to another zone, or when
+ * that output's scale does. What the client drew is shown at the new
+ * scale at once: it may not draw again for a while. */
+static void
+_e_comp_wl_client_rescale(E_Client *ec)
+{
+   E_Comp_Wl_Surface_State state;
+   E_Client *sec;
+   Eina_List *l;
+
+   if (e_pixmap_usable_get(ec->pixmap))
+     {
+        memset(&state, 0, sizeof(state));
+        _e_comp_wl_surface_state_size_update(ec, &state);
+        if ((state.bw != ec->comp_data->surface_w) ||
+            (state.bh != ec->comp_data->surface_h))
+          {
+             ec->comp_data->surface_w = ec->client.w = state.bw;
+             ec->comp_data->surface_h = ec->client.h = state.bh;
+             if (!ec->changes.size)
+               e_comp_object_frame_wh_adjust(ec->frame, ec->client.w, ec->client.h,
+                                             &ec->w, &ec->h);
+             if ((ec->comp_data->shell.surface) && (ec->comp_data->shell.configure))
+               ec->comp_data->shell.configure(ec->comp_data->shell.surface,
+                                              ec->client.x, ec->client.y,
+                                              state.bw, state.bh);
+             else
+               e_client_util_move_resize_without_frame(ec, ec->client.x, ec->client.y,
+                                                       state.bw, state.bh);
+          }
+     }
+   EINA_LIST_FOREACH(ec->comp_data->sub.list, l, sec)
+     {
+        if (sec == ec) continue;
+        _e_comp_wl_client_rescale(sec);
+        _e_comp_wl_subsurface_move(sec);
+     }
+}
+
+/* The comp_data of an X window is not E_Comp_Wl_Client_Data. */
+static Eina_Bool
+_e_comp_wl_cb_client_zone_set(void *data EINA_UNUSED, int type EINA_UNUSED, E_Event_Client_Zone_Set *ev)
+{
+   if (e_object_is_del(E_OBJECT(ev->ec))) return ECORE_CALLBACK_RENEW;
+   if (e_pixmap_type_get(ev->ec->pixmap) != E_PIXMAP_TYPE_WL) return ECORE_CALLBACK_RENEW;
+   _e_comp_wl_client_rescale(ev->ec);
+   return ECORE_CALLBACK_RENEW;
 }
 
 static void
@@ -2897,8 +2956,7 @@ _e_comp_wl_subsurface_parent_commit(E_Client *ec, Eina_Bool parent_synchronized)
 
    if (sdata->position.set)
      {
-        evas_object_move(ec->frame, parent->client.x + sdata->position.x,
-                         parent->client.y + sdata->position.y);
+        _e_comp_wl_subsurface_move(ec);
         sdata->position.set = EINA_FALSE;
      }
 
@@ -2929,7 +2987,6 @@ _e_comp_wl_subsurface_cb_position_set(struct wl_client *client EINA_UNUSED, stru
 {
    E_Client *ec;
    E_Comp_Wl_Subsurf_Data *sdata;
-   int scale;
 
    DBG("Subsurface Cb Position Set: %d", wl_resource_get_id(resource));
 
@@ -2938,10 +2995,8 @@ _e_comp_wl_subsurface_cb_position_set(struct wl_client *client EINA_UNUSED, stru
 
    if (!(sdata = ec->comp_data->sub.data)) return;
 
-   /* The offset is in the parent's surface-local units. */
-   scale = e_comp_wl_client_scale_get(sdata->parent);
-   sdata->pending_position.x = x * scale;
-   sdata->pending_position.y = y * scale;
+   sdata->pending_position.x = x;
+   sdata->pending_position.y = y;
    sdata->pending_position.set = EINA_TRUE;
 }
 
@@ -3843,6 +3898,8 @@ e_comp_wl_init(void)
 
    E_LIST_HANDLER_APPEND(handlers, ECORE_EVENT_MOUSE_MOVE,
                          _e_comp_wl_cb_mouse_move, NULL);
+   E_LIST_HANDLER_APPEND(handlers, E_EVENT_CLIENT_ZONE_SET,
+                         _e_comp_wl_cb_client_zone_set, NULL);
 
    E_LIST_HANDLER_APPEND(handlers, E_EVENT_CLIENT_UNICONIFY,
                          _e_comp_wl_cb_uniconify, NULL);
@@ -4179,6 +4236,7 @@ e_comp_wl_output_init(const char *id, const char *make, const char *model,
    Eina_List *l2;
    struct wl_resource *resource;
    E_Zone *zone;
+   E_Client *ec;
 
    /* retrieve named output; or create it if it doesn't exist */
    output = _e_comp_wl_output_get(e_comp_wl->outputs, id);
@@ -4226,6 +4284,16 @@ e_comp_wl_output_init(const char *id, const char *make, const char *model,
    /* if we have bound resources, send updates */
    EINA_LIST_FOREACH(output->resources, l2, resource)
      _e_comp_wl_output_state_send(output, resource);
+
+   /* Its scale may have changed. Subsurfaces follow their parent. */
+   E_CLIENT_FOREACH(ec)
+     {
+        if (e_object_is_del(E_OBJECT(ec))) continue;
+        if (e_pixmap_type_get(ec->pixmap) != E_PIXMAP_TYPE_WL) continue;
+        if ((!ec->zone) || (ec->zone->output != output)) continue;
+        if (ec->comp_data->sub.data) continue;
+        _e_comp_wl_client_rescale(ec);
+     }
 
    return EINA_TRUE;
 }
