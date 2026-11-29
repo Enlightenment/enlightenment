@@ -654,6 +654,13 @@ _wl_test_cb_sync(struct wl_client *client EINA_UNUSED, struct wl_resource *resou
    if (!_sync_job) _sync_job = ecore_job_add(_wl_test_cb_sync_job, NULL);
 }
 
+static void
+_wl_test_cb_get_format_alpha(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t format)
+{
+   wl_test_send_format_alpha(resource, format,
+                             e_pixmap_format_has_alpha(format));
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -680,6 +687,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_pixel,
    _wl_test_cb_output_scale_set,
    _wl_test_cb_output_remove,
+   _wl_test_cb_get_format_alpha,
 };
 
 static void
@@ -713,7 +721,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 11,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 12,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

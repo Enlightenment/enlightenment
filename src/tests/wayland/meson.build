@@ -115,6 +115,7 @@ wl_protocol_tests = [
    {'PATH': meson.current_build_dir()}],
   ['client-iconify', 'test_client_iconify.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '4'}],
+  ['format-alpha', 'test_format_alpha.c'],
 ]
 
 tk_src = files('e_wl_testkit.c')

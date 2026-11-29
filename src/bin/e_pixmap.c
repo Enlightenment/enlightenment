@@ -636,18 +636,7 @@ e_pixmap_refresh(E_Pixmap *cp)
              }
            else return EINA_FALSE;
 
-           switch (format)
-             {
-              case DRM_FORMAT_ARGB8888:
-              case WL_SHM_FORMAT_ARGB8888:
-              case EGL_TEXTURE_RGBA:
-                cp->image_argb = EINA_TRUE;
-                break;
-              default:
-                cp->image_argb = EINA_FALSE;
-                break;
-             }
-
+           cp->image_argb = e_pixmap_format_has_alpha(format);
            success = ((cp->w > 0) && (cp->h > 0));
         }
 #endif
@@ -1308,6 +1297,46 @@ e_pixmap_pre_render(void)
 
 
 #ifdef HAVE_WAYLAND
+/* Spelled out because drm_fourcc.h comes with libdrm, which E does not
+ * require. */
+#define E_PIXMAP_FOURCC(a, b, c, d) \
+   ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | \
+    ((uint32_t)(d) << 24))
+
+E_API Eina_Bool
+e_pixmap_format_has_alpha(uint32_t format)
+{
+   switch (format)
+     {
+      case WL_SHM_FORMAT_ARGB8888:
+      case EGL_TEXTURE_RGBA:
+      case DRM_FORMAT_ARGB8888:
+      case E_PIXMAP_FOURCC('A', 'B', '2', '4'): /* ABGR8888 */
+      case E_PIXMAP_FOURCC('R', 'A', '2', '4'): /* RGBA8888 */
+      case E_PIXMAP_FOURCC('B', 'A', '2', '4'): /* BGRA8888 */
+      case E_PIXMAP_FOURCC('A', 'R', '3', '0'): /* ARGB2101010 */
+      case E_PIXMAP_FOURCC('A', 'B', '3', '0'): /* ABGR2101010 */
+      case E_PIXMAP_FOURCC('R', 'A', '3', '0'): /* RGBA1010102 */
+      case E_PIXMAP_FOURCC('B', 'A', '3', '0'): /* BGRA1010102 */
+      case E_PIXMAP_FOURCC('A', 'R', '1', '2'): /* ARGB4444 */
+      case E_PIXMAP_FOURCC('A', 'B', '1', '2'): /* ABGR4444 */
+      case E_PIXMAP_FOURCC('R', 'A', '1', '2'): /* RGBA4444 */
+      case E_PIXMAP_FOURCC('B', 'A', '1', '2'): /* BGRA4444 */
+      case E_PIXMAP_FOURCC('A', 'R', '1', '5'): /* ARGB1555 */
+      case E_PIXMAP_FOURCC('A', 'B', '1', '5'): /* ABGR1555 */
+      case E_PIXMAP_FOURCC('R', 'A', '1', '5'): /* RGBA5551 */
+      case E_PIXMAP_FOURCC('B', 'A', '1', '5'): /* BGRA5551 */
+      case E_PIXMAP_FOURCC('A', 'R', '4', '8'): /* ARGB16161616 */
+      case E_PIXMAP_FOURCC('A', 'B', '4', '8'): /* ABGR16161616 */
+      case E_PIXMAP_FOURCC('A', 'R', '4', 'H'): /* ARGB16161616F */
+      case E_PIXMAP_FOURCC('A', 'B', '4', 'H'): /* ABGR16161616F */
+      case E_PIXMAP_FOURCC('A', 'Y', 'U', 'V'): /* AYUV8888 */
+        return EINA_TRUE;
+      default:
+        return EINA_FALSE;
+     }
+}
+
 E_API Eina_Bool
 e_pixmap_dmabuf_test(struct linux_dmabuf_buffer *dmabuf)
 {

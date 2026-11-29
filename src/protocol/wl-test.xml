@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="11">
+  <interface name="wl_test" version="12">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -380,5 +380,20 @@
       </description>
       <arg name="zone" type="uint" summary="index of a zone from zone_add"/>
     </request>
+
+    <request name="get_format_alpha" since="12">
+      <description summary="ask whether a buffer format is drawn with alpha">
+        Answers with a format_alpha event. Only the DRM backend offers
+        clients dmabuf, so a test cannot show E such a buffer and read the
+        screen back; this asks what E would do with one.
+      </description>
+      <arg name="format" type="uint"
+           summary="a DRM fourcc, wl_shm format or EGL_TEXTURE_FORMAT value"/>
+    </request>
+
+    <event name="format_alpha" since="12">
+      <arg name="format" type="uint"/>
+      <arg name="alpha" type="uint" summary="1 if blended, 0 if opaque"/>
+    </event>
   </interface>
 </protocol>

@@ -57,6 +57,9 @@ E_API void e_pixmap_alias(E_Pixmap *cp, E_Pixmap_Type type, ...);
 E_API void e_pixmap_pre_render(void);
 
 #ifdef HAVE_WAYLAND
+/* format is a DRM fourcc, a wl_shm format or an EGL_TEXTURE_FORMAT value,
+ * as the three kinds of Wayland buffer report theirs. */
+E_API Eina_Bool e_pixmap_format_has_alpha(uint32_t format);
 E_API Eina_Bool e_pixmap_dmabuf_test(struct linux_dmabuf_buffer *);
 E_API Eina_Bool e_pixmap_dmabuf_formats_query(int **formats, int *num_formats);
 E_API Eina_Bool e_pixmap_dmabuf_modifiers_query(int format, uint64_t **modifiers, int *num_modifiers);
