@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include <gbm.h>
@@ -81,6 +82,61 @@ _dmabuf_wait(Ctx *ctx)
         tk_sync(ctx->tk);
      }
    return 0;
+}
+
+static void
+_host_global(void *data, struct wl_registry *registry __attribute__((unused)),
+             uint32_t name __attribute__((unused)), const char *iface,
+             uint32_t version __attribute__((unused)))
+{
+   int *offered = data;
+
+   if (!strcmp(iface, "zwp_linux_dmabuf_v1")) *offered = 1;
+}
+
+static void
+_host_global_remove(void *data __attribute__((unused)),
+                    struct wl_registry *registry __attribute__((unused)),
+                    uint32_t name __attribute__((unused)))
+{
+}
+
+static const struct wl_registry_listener _host_registry_listener =
+{
+   _host_global, _host_global_remove
+};
+
+/* Does the Weston that run-gl.sh nests E in offer dmabuf? It draws with GL on
+ * the same GPU and Mesa as E, so if it can import a dmabuf, E can too, and E
+ * not offering one is a failure rather than a reason to skip. */
+static inline int
+_host_offers_dmabuf(void)
+{
+   const char *host = getenv("E_TEST_GL_HOST");
+   struct wl_registry *registry;
+   struct wl_display *display;
+   int offered = 0;
+
+   if (!host) return 0;
+   display = wl_display_connect(host);
+   if (!display) return 0;
+   registry = wl_display_get_registry(display);
+   wl_registry_add_listener(registry, &_host_registry_listener, &offered);
+   wl_display_roundtrip(display);
+   wl_registry_destroy(registry);
+   wl_display_disconnect(display);
+   return offered;
+}
+
+/* Skips, exiting 77, when nothing on this machine can import a dmabuf. */
+static inline void
+_dmabuf_require(Ctx *ctx, const char *prog)
+{
+   if (_dmabuf_wait(ctx)) return;
+   if (_host_offers_dmabuf())
+     tk_fail(ctx->tk, "E does not offer zwp_linux_dmabuf_v1, its host does");
+   printf("%s: skipped, nothing here offers zwp_linux_dmabuf_v1\n", prog);
+   exit(77);
 }
 
 static inline struct gbm_device *

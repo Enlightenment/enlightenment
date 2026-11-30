@@ -52,4 +52,5 @@ if [ ! -S "$HOST/host" ] || ! grep -q 'Using GL renderer' "$HOST/weston.log"; th
 fi
 
 E_TEST_BACKEND=wl E_COMP_ENGINE=gl WAYLAND_DISPLAY="$HOST/host" \
+    E_TEST_GL_HOST="$HOST/host" \
     sh "$(dirname "$0")/run-nested.sh" "$@"

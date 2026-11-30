@@ -55,11 +55,7 @@ main(void)
    if (!ctx.tester) tk_fail(ctx.tk, "no wl_test version 9");
    wl_test_add_listener(ctx.tester, &_tester_listener, &ctx);
 
-   if (!_dmabuf_wait(&ctx))
-     {
-        printf(PROG ": skipped, E does not offer zwp_linux_dmabuf_v1\n");
-        return 77;
-     }
+   _dmabuf_require(&ctx, PROG);
    gbm = _gbm_open();
    if (!gbm)
      {
