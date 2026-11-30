@@ -3800,6 +3800,21 @@ e_comp_wl_query_dmabuf_modifiers(int format, int max_modifiers, uint64_t *modifi
 #endif
 }
 
+/* Whether E can import a client's dmabuf at all. The backend does not know:
+ * on a canvas whose EGL never resolved the wayland extensions, these entries
+ * are all NULL while e_comp_gl_get() still reports GL. */
+Eina_Bool
+e_comp_wl_dmabuf_importable(void)
+{
+#if EVAS_GL_API_VERSION >= 7
+   if (!e_comp_wl->wl.glapi) return EINA_FALSE;
+   if (!e_comp_wl->wl.glapi->evasglQueryDmaBufFormats) return EINA_FALSE;
+   return !!e_comp_wl->wl.glapi->evasglQueryDmaBufModifiers;
+#else
+   return EINA_FALSE;
+#endif
+}
+
 /* The DRM node E imports dmabufs on, as a dev_t widened to a fixed size.
  *
  * This is what zwp_linux_dmabuf_v1 version 4 calls the main device, and it is

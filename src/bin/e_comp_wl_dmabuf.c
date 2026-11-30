@@ -49,6 +49,7 @@
 /* Defined in e_comp_wl.c, which is where the Evas_GL handle lives. Declared
  * here rather than in a header for the same reason e_pixmap.c declares its two
  * siblings that way: they are one wire between two files in the same binary. */
+extern Eina_Bool e_comp_wl_dmabuf_importable(void);
 extern Eina_Bool e_comp_wl_query_dmabuf_device(uint64_t *device);
 
 void
@@ -867,6 +868,10 @@ EINTERN int
 linux_dmabuf_setup(struct wl_display *display)
 {
    int version = 3;
+
+   /* A client that sees the global prefers it to shm, so offering an import
+    * path that does not exist would leave its buffers with nowhere to go. */
+   if (!e_comp_wl_dmabuf_importable()) return 0;
 
    /* Version 4 is offered only if both halves of a feedback answer can be
     * had: the device E imports on, and a format table to point at. Neither is
