@@ -1871,6 +1871,7 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
    ec->comp_data->buffer_scale = state->buffer_scale;
    ec->comp_data->buffer_transform = state->buffer_transform;
    ec->comp_data->viewport = state->viewport;
+   ec->comp_data->content_type = state->content_type;
    if (ec->ignored && ec->comp_data->shell.surface)
      {
         EC_CHANGED(ec);
@@ -2856,6 +2857,7 @@ _e_comp_wl_subsurface_commit_to_cache(E_Client *ec)
    sdata->cached.buffer_scale = cdata->pending.buffer_scale;
    sdata->cached.buffer_transform = cdata->pending.buffer_transform;
    sdata->cached.viewport = cdata->pending.viewport;
+   sdata->cached.content_type = cdata->pending.content_type;
 
    if (cdata->pending.new_attach)
      {
@@ -3328,6 +3330,8 @@ _e_comp_wl_client_cb_del(void *data EINA_UNUSED, E_Client *ec)
      wl_resource_set_user_data(ec->comp_data->viewport_resource, NULL);
    if (ec->comp_data->fractional_scale_resource)
      wl_resource_set_user_data(ec->comp_data->fractional_scale_resource, NULL);
+   if (ec->comp_data->content_type_resource)
+     wl_resource_set_user_data(ec->comp_data->content_type_resource, NULL);
    _e_comp_wl_touch_points_drop(ec);
 
    /* remove sub list */

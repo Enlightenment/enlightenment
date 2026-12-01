@@ -101,6 +101,7 @@ struct _E_Comp_Wl_Surface_State
    int buffer_scale;
    int buffer_transform;
    E_Comp_Wl_Viewport viewport;
+   int content_type;
    Eina_Bool new_attach E_BITFIELD;
    Eina_Bool has_data E_BITFIELD;
 };
@@ -195,6 +196,10 @@ typedef struct E_Comp_Wl_Extension_Data
      {
         struct wl_global *global;
      } wp_viewporter;
+   struct
+     {
+        struct wl_global *global;
+     } wp_content_type_manager_v1;
    struct
      {
         struct wl_global *global;
@@ -415,6 +420,10 @@ struct _E_Comp_Wl_Client_Data
     * most one of each. */
    struct wl_resource *viewport_resource;
    struct wl_resource *fractional_scale_resource;
+   /* wp_content_type_v1, at most one, and the type in effect. Only a hint:
+    * nothing in E acts on it yet. */
+   struct wl_resource *content_type_resource;
+   int content_type;
    /* The preferred_scale last sent on it, in 120ths. */
    int fractional_scale;
 

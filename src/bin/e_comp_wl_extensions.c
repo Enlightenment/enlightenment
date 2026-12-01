@@ -16,6 +16,7 @@
 #include "viewporter-server-protocol.h"
 #include "fractional-scale-v1-server-protocol.h"
 #include "single-pixel-buffer-v1-server-protocol.h"
+#include "content-type-v1-server-protocol.h"
 
 /* mutter uses 32, seems reasonable */
 #define HANDLE_LEN 32
@@ -1952,6 +1953,95 @@ static const struct wp_single_pixel_buffer_manager_v1_interface _e_wp_single_pix
    _e_wp_single_pixel_buffer_manager_v1_cb_create_u32_rgba_buffer,
 };
 
+/* wp_content_type_v1: a client says whether a surface shows a photo, a video
+ * or a game. Every use of the hint is optional; E keeps it for whatever comes
+ * to read it, a DRM backend setting the connector's "content type" for one. */
+
+static void
+_e_wp_content_type_v1_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_wp_content_type_v1_cb_set_content_type(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t content_type)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+
+   if ((!ec) || e_object_is_del(E_OBJECT(ec)) || (!ec->comp_data)) return;
+
+   if (content_type > WP_CONTENT_TYPE_V1_TYPE_GAME)
+     {
+        wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_METHOD,
+                               "content type %u is not a wp_content_type_v1.type",
+                               content_type);
+        return;
+     }
+
+   ec->comp_data->pending.content_type = (int)content_type;
+}
+
+static const struct wp_content_type_v1_interface _e_wp_content_type_v1_interface =
+{
+   _e_wp_content_type_v1_cb_destroy,
+   _e_wp_content_type_v1_cb_set_content_type,
+};
+
+static void
+_e_wp_content_type_v1_res_destroy(struct wl_resource *resource)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+
+   if ((!ec) || e_object_is_del(E_OBJECT(ec)) || (!ec->comp_data)) return;
+   if (ec->comp_data->content_type_resource != resource) return;
+
+   ec->comp_data->content_type_resource = NULL;
+   /* Back to none, at the next commit like any other change. */
+   ec->comp_data->pending.content_type = WP_CONTENT_TYPE_V1_TYPE_NONE;
+}
+
+static void
+_e_wp_content_type_manager_v1_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_wp_content_type_manager_v1_cb_get_surface_content_type(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *surface)
+{
+   E_Client *ec;
+   struct wl_resource *res;
+
+   if (!(ec = wl_resource_get_user_data(surface))) return;
+   if (e_object_is_del(E_OBJECT(ec)) || (!ec->comp_data)) return;
+
+   if (ec->comp_data->content_type_resource)
+     {
+        wl_resource_post_error(resource,
+                               WP_CONTENT_TYPE_MANAGER_V1_ERROR_ALREADY_CONSTRUCTED,
+                               "wl_surface already has a wp_content_type_v1");
+        return;
+     }
+
+   res = wl_resource_create(client, &wp_content_type_v1_interface,
+                            wl_resource_get_version(resource), id);
+   if (!res)
+     {
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+
+   wl_resource_set_implementation(res, &_e_wp_content_type_v1_interface, ec,
+                                  _e_wp_content_type_v1_res_destroy);
+   ec->comp_data->content_type_resource = res;
+}
+
+static const struct wp_content_type_manager_v1_interface _e_wp_content_type_manager_v1_interface =
+{
+   _e_wp_content_type_manager_v1_cb_destroy,
+   _e_wp_content_type_manager_v1_cb_get_surface_content_type,
+};
+
 #define GLOBAL_BIND_CB(NAME, IFACE, ...) \
 static void \
 _e_comp_wl_##NAME##_cb_bind(struct wl_client *client, void *data EINA_UNUSED, uint32_t version, uint32_t id) \
@@ -1983,6 +2073,7 @@ GLOBAL_BIND_CB(zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts
 GLOBAL_BIND_CB(wp_viewporter, wp_viewporter_interface)
 GLOBAL_BIND_CB(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface)
 GLOBAL_BIND_CB(wp_single_pixel_buffer_manager_v1, wp_single_pixel_buffer_manager_v1_interface)
+GLOBAL_BIND_CB(wp_content_type_manager_v1, wp_content_type_manager_v1_interface)
 GLOBAL_BIND_CB(wp_presentation, wp_presentation_interface,
      wp_presentation_send_clock_id(res, CLOCK_MONOTONIC);
 )
@@ -2093,6 +2184,7 @@ e_comp_wl_extensions_init(void)
    GLOBAL_CREATE_OR_RETURN(wp_viewporter, wp_viewporter_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_single_pixel_buffer_manager_v1, wp_single_pixel_buffer_manager_v1_interface, 1);
+   GLOBAL_CREATE_OR_RETURN(wp_content_type_manager_v1, wp_content_type_manager_v1_interface, 1);
    if (!e_comp_wl_text_input_init()) return EINA_FALSE;
    e_comp_wl_privileges_init();
 

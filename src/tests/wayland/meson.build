@@ -35,6 +35,7 @@ foreach p: [
   '@0@/stable/viewporter/viewporter.xml'.format(dir_wayland_protocols),
   '@0@/staging/fractional-scale/fractional-scale-v1.xml'.format(dir_wayland_protocols),
   '@0@/staging/single-pixel-buffer/single-pixel-buffer-v1.xml'.format(dir_wayland_protocols),
+  '@0@/staging/content-type/content-type-v1.xml'.format(dir_wayland_protocols),
   '@0@/staging/xdg-toplevel-drag/xdg-toplevel-drag-v1.xml'.format(dir_wayland_protocols),
   '@0@/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml'.format(dir_wayland_protocols),
   '@0@/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'.format(dir_wayland_protocols),
@@ -119,6 +120,7 @@ wl_protocol_tests = [
    {'ELM_TRANSITION_DURATION_FACTOR': '4'}],
   ['format-alpha', 'test_format_alpha.c'],
   ['dmabuf-feedback', 'test_dmabuf_feedback.c'],
+  ['content-type', 'test_content_type.c'],
 ]
 
 tk_src = files('e_wl_testkit.c')
