@@ -100,6 +100,8 @@ wl_protocol_tests = [
   ['output-remove', 'test_output_remove.c'],
   ['buffer-scale', 'test_buffer_scale.c'],
   ['output-scale', 'test_output_scale.c'],
+  ['output-size', 'test_output_size.c',
+   {'E_COMP_SIZE': '800x600'}],
   ['buffer-transform', 'test_buffer_transform.c'],
   ['viewporter', 'test_viewporter.c'],
   ['fractional-scale', 'test_fractional_scale.c'],

@@ -2,10 +2,31 @@
 
 E_API E_Module_Api e_modapi = { E_MODULE_API_VERSION, "Wl_Buffer" };
 
+/* The canvas size: E_COMP_SIZE=WxH as e_comp_canvas_init() reads it, so
+ * that the canvas, the zone and the output agree, or 1024x768. */
+static Eina_Bool
+_e_wl_buffer_size_get(int *w, int *h)
+{
+   const char *size = getenv("E_COMP_SIZE");
+
+   *w = 1024;
+   *h = 768;
+   if (!size) return EINA_TRUE;
+
+   if ((sscanf(size, "%dx%d", w, h) != 2) || (*w <= 0) || (*h <= 0))
+     {
+        ERR("E_COMP_SIZE is \"%s\", expected WxH with both above 0", size);
+        return EINA_FALSE;
+     }
+   return EINA_TRUE;
+}
+
 E_API void *
 e_modapi_init(E_Module *m)
 {
-   int w = 1024, h = 768;
+   int w, h;
+
+   if (!_e_wl_buffer_size_get(&w, &h)) return NULL;
 
    L("LOAD Wl_Buffer MODULE");
 
