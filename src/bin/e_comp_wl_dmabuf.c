@@ -179,6 +179,78 @@ destroy_linux_dmabuf_wl_buffer(struct wl_resource *resource)
    linux_dmabuf_buffer_destroy(buffer);
 }
 
+typedef struct
+{
+   uint32_t format;
+   uint64_t modifier;
+} Dmabuf_Advertised;
+
+/* What E advertises, a format with no modifier of its own as
+ * DRM_FORMAT_MOD_INVALID. Built on first use: it cannot change while E runs,
+ * and asking EGL for it takes about a millisecond, too long to do for each
+ * buffer a client makes. */
+static Dmabuf_Advertised *dmabuf_advertised = NULL;
+static int dmabuf_advertised_num = -1;
+
+static void
+_dmabuf_advertised_build(void)
+{
+   uint64_t *modifiers;
+   int *formats = NULL;
+   int num_formats = 0, num_modifiers, i, j, n = 0;
+
+   dmabuf_advertised_num = 0;
+   if (!e_pixmap_dmabuf_formats_query(&formats, &num_formats)) return;
+   for (i = 0; i < num_formats; i++)
+     {
+        Dmabuf_Advertised *grown;
+
+        modifiers = NULL;
+        if (!e_pixmap_dmabuf_modifiers_query(formats[i], &modifiers,
+                                             &num_modifiers))
+          num_modifiers = 0;
+        grown = realloc(dmabuf_advertised, (n + num_modifiers + 1) *
+                        sizeof(Dmabuf_Advertised));
+        if (!grown)
+          {
+             free(modifiers);
+             break;
+          }
+        dmabuf_advertised = grown;
+        dmabuf_advertised[n].format = formats[i];
+        dmabuf_advertised[n++].modifier = DRM_FORMAT_MOD_INVALID;
+        for (j = 0; j < num_modifiers; j++)
+          {
+             dmabuf_advertised[n].format = formats[i];
+             dmabuf_advertised[n++].modifier = modifiers[j];
+          }
+        free(modifiers);
+     }
+   free(formats);
+   dmabuf_advertised_num = n;
+}
+
+/* Whether a buffer with format and modifier is one E advertised. A buffer
+ * made without modifiers carries DRM_FORMAT_MOD_INVALID, and one with an
+ * advertised format and no modifier of its own may be linear. */
+static Eina_Bool
+_dmabuf_advertised(uint32_t format, uint64_t modifier)
+{
+   Eina_Bool explicit = EINA_FALSE, known = EINA_FALSE;
+   int i;
+
+   if (dmabuf_advertised_num < 0) _dmabuf_advertised_build();
+   for (i = 0; i < dmabuf_advertised_num; i++)
+     {
+        if (dmabuf_advertised[i].format != format) continue;
+        known = EINA_TRUE;
+        if (dmabuf_advertised[i].modifier == modifier) return EINA_TRUE;
+        if (dmabuf_advertised[i].modifier != DRM_FORMAT_MOD_INVALID)
+          explicit = EINA_TRUE;
+     }
+   return known && (!explicit) && (modifier == DRM_FORMAT_MOD_LINEAR);
+}
+
 static void
 params_create_common(struct wl_client *client, struct wl_resource *params_resource,
 		     uint32_t buffer_id, int32_t width, int32_t height,
@@ -294,6 +366,17 @@ params_create_common(struct wl_client *client, struct wl_resource *params_resour
                                     "invalid buffer stride or height for plane %i", i);
              goto err_out;
           }
+     }
+
+   /* The protocol has no error of its own for a modifier. */
+   if (!_dmabuf_advertised(format, buffer->attributes.modifier[0]))
+     {
+        wl_resource_post_error(params_resource,
+                               ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,
+                               "format %#x with modifier %#llx was not advertised",
+                               format,
+                               (unsigned long long)buffer->attributes.modifier[0]);
+        goto err_out;
      }
 
    /* XXX: Some additional sanity checks could be done with respect

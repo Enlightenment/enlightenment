@@ -154,8 +154,8 @@ endforeach
 # gbm is only used to make the buffers.
 dep_gbm = dependency('gbm', required: false)
 if dep_gbm.found()
-  foreach t : ['alpha', 'reuse']
-    test('wl-dmabuf-' + t,
+  foreach t : ['alpha', 'reuse', 'format_check']
+    test('wl-dmabuf-' + t.replace('_', '-'),
       find_program('run-gl.sh'),
       args: [executable('test_wl_dmabuf_' + t,
         ['test_dmabuf_' + t + '.c', tk_src, test_proto_src],

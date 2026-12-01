@@ -1341,6 +1341,46 @@ if (weston_check_egl_extension(extensions,
 extern Eina_Bool e_comp_wl_query_dmabuf_formats(int max_formats, int *formats, int *num_formats);
 extern Eina_Bool e_comp_wl_query_dmabuf_modifiers(int format, int max_modifiers, uint64_t *modifiers, Eina_Bool *external_only, int *num_modifiers);
 
+/* The modifiers of format that E can show, in a new array. An external_only
+ * modifier makes an EGLImage that only GL_TEXTURE_EXTERNAL_OES can sample,
+ * and evas binds a native surface to GL_TEXTURE_2D: a buffer with one is
+ * drawn as garbage. False, with no array, when the driver lists modifiers
+ * for the format and all of them are external_only. True with none when it
+ * lists no modifier at all, which leaves the layout to the buffer. */
+static Eina_Bool
+_e_pixmap_dmabuf_modifiers_usable(int format, uint64_t **modifiers, int *num_modifiers)
+{
+   Eina_Bool *external = NULL;
+   uint64_t *mods = NULL;
+   int num = 0, i, keep = 0;
+
+   *modifiers = NULL;
+   *num_modifiers = 0;
+   if ((!e_comp_wl_query_dmabuf_modifiers(format, 0, NULL, NULL, &num)) ||
+       (num <= 0))
+     return EINA_TRUE;
+   mods = calloc(num, sizeof(uint64_t));
+   external = calloc(num, sizeof(Eina_Bool));
+   if ((!mods) || (!external) ||
+       (!e_comp_wl_query_dmabuf_modifiers(format, num, mods, external, &num)))
+     {
+        free(mods);
+        free(external);
+        return EINA_TRUE;
+     }
+   for (i = 0; i < num; i++)
+     if (!external[i]) mods[keep++] = mods[i];
+   free(external);
+   if (!keep)
+     {
+        free(mods);
+        return EINA_FALSE;
+     }
+   *modifiers = mods;
+   *num_modifiers = keep;
+   return EINA_TRUE;
+}
+
 E_API Eina_Bool
 e_pixmap_dmabuf_formats_query(int **formats, int *num_formats)
 {
@@ -1356,7 +1396,8 @@ e_pixmap_dmabuf_formats_query(int **formats, int *num_formats)
 //      DRM_FORMAT_XYUV8888,
      };
    Eina_Bool fallback = EINA_FALSE;
-   int num = 0;
+   uint64_t *modifiers;
+   int num = 0, i, keep = 0, num_modifiers;
 
    if (!e_comp_wl_query_dmabuf_formats(0, NULL, &num))
      {
@@ -1381,36 +1422,24 @@ e_pixmap_dmabuf_formats_query(int **formats, int *num_formats)
         free(*formats);
         return EINA_FALSE;
      }
-   *num_formats = num;
+   for (i = 0; i < num; i++)
+     {
+        if (!_e_pixmap_dmabuf_modifiers_usable((*formats)[i], &modifiers,
+                                               &num_modifiers))
+          continue;
+        free(modifiers);
+        (*formats)[keep++] = (*formats)[i];
+     }
+   *num_formats = keep;
    return EINA_TRUE;
 }
 
 E_API Eina_Bool
 e_pixmap_dmabuf_modifiers_query(int format, uint64_t **modifiers, int *num_modifiers)
 {
-   int num;
-
-   if (!e_comp_wl_query_dmabuf_modifiers(format, 0, NULL, NULL, &num) ||
-       (num == 0))
-     {
-        *num_modifiers = 0;
-        return EINA_FALSE;
-     }
-   *modifiers = calloc(num, sizeof(uint64_t));
-   if (!(*modifiers))
-     {
-        *num_modifiers = 0;
-        return EINA_FALSE;
-     }
-   if (!e_comp_wl_query_dmabuf_modifiers
-       (format, num, *modifiers, NULL, &num))
-     {
-        *num_modifiers = 0;
-        free(*modifiers);
-        return EINA_FALSE;
-     }
-   *num_modifiers = num;
-   return EINA_TRUE;
+   if (!_e_pixmap_dmabuf_modifiers_usable(format, modifiers, num_modifiers))
+     return EINA_FALSE;
+   return *num_modifiers > 0;
 }
 
 #endif
