@@ -116,6 +116,7 @@ wl_protocol_tests = [
    {'E_WL_OUTPUT_SCALE': '2'}],
   ['privileges', 'test_privileges.c',
    {'PATH': meson.current_build_dir()}],
+  ['client-fullscreen', 'test_client_fullscreen.c'],
   ['client-iconify', 'test_client_iconify.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '4'}],
   ['format-alpha', 'test_format_alpha.c'],
