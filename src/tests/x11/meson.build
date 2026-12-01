@@ -20,6 +20,9 @@ if not config_h.has('HAVE_WAYLAND_ONLY')
     ['x11-iconify', executable('test_x11_iconify', 'test_iconify.c',
                                dependencies: x11_test_deps),
      {'ELM_TRANSITION_DURATION_FACTOR': '4'}],
+    ['x11-maximize-restore', executable('test_x11_maximize_restore',
+                                        'test_maximize_restore.c',
+                                        dependencies: x11_test_deps)],
     ['x11-key-binding', executable('test_x11_key_binding', 'test_key_binding.c',
                                    dependencies: x11_test_deps)],
   ]
