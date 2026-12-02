@@ -484,6 +484,14 @@ _e_xdg_toplevel_configure_bounds_send(struct wl_resource *resource, E_Client *ec
    xdg_toplevel_send_configure_bounds(resource, zw / scale, zh / scale);
 }
 
+static Eina_Bool
+_e_xdg_toplevel_suspended_get(struct wl_resource *resource, E_Client *ec)
+{
+   return ec->iconic &&
+     (wl_resource_get_version(resource) >= XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION) &&
+     (!e_comp_object_iconic_preview_visibility_check(ec->frame));
+}
+
 static void
 _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullscreen, Eina_Bool maximized, uint32_t edges, int32_t width, int32_t height)
 {
@@ -492,7 +500,7 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
    E_Client *focused, *ec;
    E_Shell_Data *shd;
    State pending = 0;
-   Eina_Bool activated = EINA_FALSE;
+   Eina_Bool suspended, activated = EINA_FALSE;
 
    if (!(ec = wl_resource_get_user_data(resource)))
      {
@@ -519,6 +527,7 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
           } while (focused && (!activated));
      }
    shd = ec->comp_data->shell.data;
+   suspended = _e_xdg_toplevel_suspended_get(resource, ec);
    /* 0x0 lets the client choose its size, and would take back a size it was
     * given but has not drawn yet: the latest configure wins. */
    if (shd->size_serial && (!width) && (!height))
@@ -529,7 +538,8 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
        (shd->edges == edges) && (shd->width == width) && (shd->height == height) &&
        (shd->fullscreen == fullscreen) &&
        (shd->maximized == maximized) &&
-       (shd->activated == activated)) return;
+       (shd->activated == activated) &&
+       (shd->suspended == suspended)) return;
    //L("CONFIGURE %dx%d | max(%d) | full(%d)", width, height, maximized, fullscreen);
    shd->edges = edges;
    shd->width = width;
@@ -551,6 +561,7 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
      }
    shd->maximized = maximized;
    shd->activated = activated;
+   shd->suspended = suspended;
    wl_array_init(&states);
 
    if (fullscreen)
@@ -578,10 +589,7 @@ _xdg_shell_surface_send_configure(struct wl_resource *resource, Eina_Bool fullsc
      _e_xdg_surface_state_add(resource, &states, XDG_TOPLEVEL_STATE_RESIZING);
    if (activated)
      _e_xdg_surface_state_add(resource, &states, XDG_TOPLEVEL_STATE_ACTIVATED);
-   /* Suspended lets the client stop drawing altogether, so it is only
-    * said when E is sure nothing shows the window: when it is iconic. */
-   if (ec->iconic &&
-       (wl_resource_get_version(resource) >= XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION))
+   if (suspended)
      _e_xdg_surface_state_add(resource, &states, XDG_TOPLEVEL_STATE_SUSPENDED);
 
    _e_xdg_toplevel_configure_bounds_send(resource, ec);
@@ -635,6 +643,16 @@ _e_xdg_shell_surface_configure_send(struct wl_resource *resource, uint32_t edges
      }
 
    _xdg_shell_surface_send_configure(resource, ec->fullscreen, !!ec->maximized || ec->comp_data->max, edges, width, height);
+}
+
+static void
+_e_xdg_toplevel_suspension_update(struct wl_resource *resource)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+   E_Shell_Data *shd = ec->comp_data->shell.data;
+
+   if (shd->suspended != _e_xdg_toplevel_suspended_get(resource, ec))
+     _e_xdg_shell_surface_configure_send(resource, shd->edges, 0, 0);
 }
 
 static void
@@ -1660,6 +1678,7 @@ _e_xdg_surface_cb_toplevel_get(struct wl_client *client EINA_UNUSED, struct wl_r
    e_object_ref(E_OBJECT(ec));
 
    cdata->shell.configure_send = _e_xdg_shell_surface_configure_send;
+   cdata->shell.suspension_update = _e_xdg_toplevel_suspension_update;
    cdata->shell.configure = _e_xdg_shell_surface_configure;
    cdata->shell.map = _e_xdg_shell_surface_map;
    cdata->shell.unmap = _e_xdg_shell_surface_unmap;

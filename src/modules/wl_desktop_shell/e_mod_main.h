@@ -41,6 +41,7 @@ struct E_Shell_Data
    Eina_Bool fullscreen E_BITFIELD;
    Eina_Bool maximized E_BITFIELD;
    Eina_Bool activated E_BITFIELD;
+   Eina_Bool suspended E_BITFIELD;
 };
 
 #endif

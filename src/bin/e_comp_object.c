@@ -2833,6 +2833,11 @@ e_comp_object_iconic_preview_add(Evas_Object *obj)
        (!cw->deleted) && (!e_object_is_del(E_OBJECT(cw->ec))))
      evas_object_smart_callback_call(cw->smart_obj, "visibility_force", cw->ec);
    cw->iconic_preview_visible++;
+#ifdef HAVE_WAYLAND
+   if ((!e_pixmap_is_x(cw->ec->pixmap)) && (cw->iconic_preview_visible == 1) &&
+       (!cw->deleted) && (!e_object_is_del(E_OBJECT(cw->ec))))
+     evas_object_smart_callback_call(obj, "iconic_preview_changed", NULL);
+#endif
 }
 
 E_API void
@@ -2846,6 +2851,11 @@ e_comp_object_iconic_preview_del(Evas_Object *obj)
    if ((!cw->force_visible) && (!cw->iconic_preview_visible) &&
        (!cw->deleted) && (!e_object_is_del(E_OBJECT(cw->ec))))
      evas_object_smart_callback_call(cw->smart_obj, "visibility_normal", cw->ec);
+#ifdef HAVE_WAYLAND
+   if ((!e_pixmap_is_x(cw->ec->pixmap)) && (!cw->iconic_preview_visible) &&
+       (!cw->deleted) && (!e_object_is_del(E_OBJECT(cw->ec))))
+     evas_object_smart_callback_call(obj, "iconic_preview_changed", NULL);
+#endif
 }
 /////////////////////////////////////////////////////////
 

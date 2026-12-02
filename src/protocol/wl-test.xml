@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="12">
+  <interface name="wl_test" version="13">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -395,5 +395,15 @@
       <arg name="format" type="uint"/>
       <arg name="alpha" type="uint" summary="1 if blended, 0 if opaque"/>
     </event>
+    <request name="client_preview" since="13">
+      <description summary="show or remove a minimized window preview">
+        Replaces the preview associated with this wl_test resource.
+        A zero client id removes it. A live preview keeps the window updating.
+      </description>
+      <arg name="client_id" type="uint"/>
+      <arg name="live" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </request>
   </interface>
 </protocol>

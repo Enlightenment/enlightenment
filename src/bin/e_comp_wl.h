@@ -387,6 +387,7 @@ struct _E_Comp_Wl_Client_Data
         /* shell surface resource */
         struct wl_resource *surface;
 
+        void (*suspension_update)(struct wl_resource *resource);
         void (*configure_send)(struct wl_resource *resource, uint32_t edges, int32_t width, int32_t height);
         void (*configure)(struct wl_resource *resource, Evas_Coord x, Evas_Coord y, Evas_Coord w, Evas_Coord h);
         void (*ping)(struct wl_resource *resource);

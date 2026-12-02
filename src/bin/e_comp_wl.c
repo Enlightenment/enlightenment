@@ -1315,6 +1315,18 @@ _e_comp_wl_buffer_cb_destroy(struct wl_listener *listener, void *data EINA_UNUSE
 }
 
 static void
+_e_comp_wl_iconic_preview_changed(void *data, Evas_Object *obj, void *event EINA_UNUSED)
+{
+   E_Client *ec = data;
+
+   if ((!ec->iconic) || (!ec->comp_data) || (!ec->comp_data->mapped)) return;
+   if (ec->comp_data->shell.surface && ec->comp_data->shell.suspension_update)
+     ec->comp_data->shell.suspension_update(ec->comp_data->shell.surface);
+   if (e_comp_object_iconic_preview_visibility_check(obj))
+     e_comp_object_damage(obj, 0, 0, ec->client.w, ec->client.h);
+}
+
+static void
 _e_comp_wl_client_evas_init(E_Client *ec)
 {
    if (ec->comp_data->evas_init) return;
@@ -1327,6 +1339,8 @@ _e_comp_wl_client_evas_init(E_Client *ec)
 
    evas_object_smart_callback_add(ec->frame, "post_render",
                                   _e_comp_wl_evas_cb_post_render, ec);
+   evas_object_smart_callback_add(ec->frame, "iconic_preview_changed",
+                                  _e_comp_wl_iconic_preview_changed, ec);
 
    /* setup input callbacks */
    evas_object_smart_callback_add(ec->frame, "mouse_in",
@@ -3877,13 +3891,19 @@ end:
 }
 
 static Eina_Bool
-_e_comp_wl_cb_uniconify(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
+_e_comp_wl_cb_iconic_changed(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
 {
    E_Event_Client *ev = event;
    E_Client *ec = ev->ec;
 
-   if (ec->comp_data->need_xdg_configure)
-      ec->comp_data->shell.configure_send(ec->comp_data->shell.surface, 0, 0, 0);
+   if ((!ec->comp_data) || (!ec->comp_data->shell.surface) ||
+       e_object_is_del(E_OBJECT(ec)))
+     return ECORE_CALLBACK_PASS_ON;
+   if ((!ec->iconic) && ec->comp_data->need_xdg_configure &&
+       ec->comp_data->shell.configure_send)
+     _e_comp_wl_configure_send(ec, 0, EINA_FALSE);
+   else if (ec->comp_data->mapped && ec->comp_data->shell.suspension_update)
+     ec->comp_data->shell.suspension_update(ec->comp_data->shell.surface);
    return ECORE_CALLBACK_PASS_ON;
 }
 
@@ -3947,8 +3967,10 @@ e_comp_wl_init(void)
    E_LIST_HANDLER_APPEND(handlers, E_EVENT_CLIENT_ZONE_SET,
                          _e_comp_wl_cb_client_zone_set, NULL);
 
+   E_LIST_HANDLER_APPEND(handlers, E_EVENT_CLIENT_ICONIFY,
+                         _e_comp_wl_cb_iconic_changed, NULL);
    E_LIST_HANDLER_APPEND(handlers, E_EVENT_CLIENT_UNICONIFY,
-                         _e_comp_wl_cb_uniconify, NULL);
+                         _e_comp_wl_cb_iconic_changed, NULL);
 
    /* add hooks to catch e_client events */
    e_client_hook_add(E_CLIENT_HOOK_NEW_CLIENT, _e_comp_wl_client_cb_new, NULL);

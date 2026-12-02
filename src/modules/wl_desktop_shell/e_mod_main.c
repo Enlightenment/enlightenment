@@ -29,7 +29,10 @@ e_shell_surface_destroy(struct wl_resource *resource)
 
 
    if (resource == ec->comp_data->shell.surface)
-     ec->comp_data->shell.surface = NULL;
+     {
+        ec->comp_data->shell.surface = NULL;
+        ec->comp_data->shell.suspension_update = NULL;
+     }
    shd = ec->comp_data->shell.data;
    if (shd)
      {

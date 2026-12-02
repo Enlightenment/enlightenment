@@ -708,6 +708,49 @@ _wl_test_cb_get_format_alpha(struct wl_client *client EINA_UNUSED, struct wl_res
                              e_pixmap_format_has_alpha(format));
 }
 
+static void
+_wl_test_preview_del(void *data, Evas *e EINA_UNUSED, Evas_Object *obj EINA_UNUSED,
+                     void *event EINA_UNUSED)
+{
+   E_Client *ec = data;
+
+   if (ec->frame) e_comp_object_iconic_preview_del(ec->frame);
+   e_object_unref(E_OBJECT(ec));
+}
+
+static void
+_wl_test_cb_client_preview(struct wl_client *client EINA_UNUSED, struct wl_resource *resource,
+                           uint32_t id, uint32_t live, int32_t x, int32_t y)
+{
+   Evas_Object *preview;
+   E_Client *ec;
+
+   preview = wl_resource_get_user_data(resource);
+   if (preview) evas_object_del(preview);
+   wl_resource_set_user_data(resource, NULL);
+   if (!id) return;
+   ec = _wl_test_client_by_id(resource, id);
+   if (!ec) return;
+
+   if (live) e_comp_object_iconic_preview_add(ec->frame);
+   preview = e_comp_object_util_frame_mirror_add(ec->frame);
+   if (!preview)
+     {
+        if (live) e_comp_object_iconic_preview_del(ec->frame);
+        return;
+     }
+   if (live)
+     {
+        e_object_ref(E_OBJECT(ec));
+        evas_object_event_callback_add(preview, EVAS_CALLBACK_DEL, _wl_test_preview_del, ec);
+     }
+
+   evas_object_geometry_set(preview, x, y, ec->w, ec->h);
+   evas_object_layer_set(preview, E_LAYER_MAX - 1);
+   evas_object_show(preview);
+   wl_resource_set_user_data(resource, preview);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -735,11 +778,15 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_output_scale_set,
    _wl_test_cb_output_remove,
    _wl_test_cb_get_format_alpha,
+   _wl_test_cb_client_preview,
 };
 
 static void
 _wl_test_cb_unbind(struct wl_resource *resource)
 {
+   Evas_Object *preview = wl_resource_get_user_data(resource);
+
+   if (preview) evas_object_del(preview);
    _pending_syncs = eina_list_remove(_pending_syncs, resource);
 }
 
@@ -768,7 +815,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 12,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 13,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
