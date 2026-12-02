@@ -37,6 +37,30 @@ static E_Client_Hook *_client_del_hook = NULL;
 static Eina_List *_pending_syncs = NULL;
 static Ecore_Job *_sync_job = NULL;
 
+#define FRAME_ZONES_MAX 4
+
+/* What a frame listener saw of one zone. */
+typedef struct _Wl_Test_Frame_Zone
+{
+   unsigned int count;
+   Eina_Rectangle damage; /* w == 0: none since the last get_frames */
+   Eina_Bool pixels_ok;
+   int pixels_w, pixels_h, pixels_stride;
+   unsigned int argb;
+} Wl_Test_Frame_Zone;
+
+typedef struct _Wl_Test_Frame_Listener
+{
+   struct wl_resource *resource;
+   unsigned int id;
+   unsigned int remove_id;
+   int x, y;
+   E_Comp_Canvas_Frame_Listener *listener; /* NULL once deleted from a callback */
+   Wl_Test_Frame_Zone zones[FRAME_ZONES_MAX];
+} Wl_Test_Frame_Listener;
+
+static Eina_List *_frame_listeners = NULL;
+
 static void
 _wl_test_cb_client_destroy(struct wl_listener *listener, void *data EINA_UNUSED)
 {
@@ -584,6 +608,121 @@ _wl_test_cb_key_code(struct wl_client *client EINA_UNUSED, struct wl_resource *r
    e_comp_wl_input_inject_key(keycode, !!pressed, _input_timestamp());
 }
 
+static Wl_Test_Frame_Listener *
+_wl_test_frame_listener_find(struct wl_resource *resource, unsigned int id)
+{
+   Wl_Test_Frame_Listener *fl;
+   Eina_List *l;
+
+   EINA_LIST_FOREACH(_frame_listeners, l, fl)
+     if ((fl->resource == resource) && (fl->id == id)) return fl;
+   return NULL;
+}
+
+static void
+_wl_test_frame_listener_free(Wl_Test_Frame_Listener *fl)
+{
+   _frame_listeners = eina_list_remove(_frame_listeners, fl);
+   if (fl->listener) e_comp_canvas_frame_listener_del(fl->listener);
+   free(fl);
+}
+
+static void
+_wl_test_cb_frame(void *data, const E_Comp_Canvas_Frame *frame)
+{
+   Wl_Test_Frame_Listener *fl = data, *other;
+   Wl_Test_Frame_Zone *fz;
+   const Eina_Rectangle *damage;
+   const void *pixels;
+   unsigned int i, count;
+   E_Zone *zone = e_comp_canvas_frame_zone_get(frame);
+
+   if ((!zone) || (zone->num >= FRAME_ZONES_MAX)) return;
+
+   fz = &fl->zones[zone->num];
+   fz->count++;
+   damage = e_comp_canvas_frame_damage_get(frame, &count);
+   for (i = 0; i < count; i++)
+     {
+        if (fz->damage.w) eina_rectangle_union(&fz->damage, &damage[i]);
+        else fz->damage = damage[i];
+     }
+
+   fz->argb = 0;
+   fz->pixels_w = fz->pixels_h = fz->pixels_stride = 0;
+   fz->pixels_ok = e_comp_canvas_frame_pixels_get(frame, &pixels, &fz->pixels_w,
+                                           &fz->pixels_h, &fz->pixels_stride);
+   if (fz->pixels_ok && (fl->x >= 0) && (fl->y >= 0) &&
+       (fl->x < fz->pixels_w) && (fl->y < fz->pixels_h))
+     fz->argb = *(const unsigned int *)((const unsigned char *)pixels +
+                                        (fl->y * fz->pixels_stride) + (fl->x * 4));
+
+   if (!fl->remove_id) return;
+   other = _wl_test_frame_listener_find(fl->resource, fl->remove_id);
+   if ((other) && (other->listener))
+     {
+        e_comp_canvas_frame_listener_del(other->listener);
+        other->listener = NULL;
+     }
+}
+
+static void
+_wl_test_cb_frame_listen(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id, uint32_t remove_id, int32_t x, int32_t y)
+{
+   Wl_Test_Frame_Listener *fl;
+
+   if (_wl_test_frame_listener_find(resource, id))
+     {
+        wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_OBJECT,
+                               "frame listener %u already exists", id);
+        return;
+     }
+
+   fl = calloc(1, sizeof(*fl));
+   if (!fl)
+     {
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+   fl->resource = resource;
+   fl->id = id;
+   fl->remove_id = remove_id;
+   fl->x = x;
+   fl->y = y;
+   fl->listener = e_comp_canvas_frame_listener_add(_wl_test_cb_frame, fl);
+   if (!fl->listener)
+     {
+        ERR("wl_test: could not add a frame listener");
+        free(fl);
+        return;
+     }
+   _frame_listeners = eina_list_append(_frame_listeners, fl);
+}
+
+static void
+_wl_test_cb_frame_unlisten(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id)
+{
+   Wl_Test_Frame_Listener *fl = _wl_test_frame_listener_find(resource, id);
+
+   if ((!fl) || (!fl->listener)) return;
+   e_comp_canvas_frame_listener_del(fl->listener);
+   fl->listener = NULL;
+}
+
+static void
+_wl_test_cb_get_frames(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id, uint32_t zone)
+{
+   Wl_Test_Frame_Listener *fl = _wl_test_frame_listener_find(resource, id);
+   Wl_Test_Frame_Zone none = { 0 }, *fz = &none;
+
+   if (fl && (zone < FRAME_ZONES_MAX)) fz = &fl->zones[zone];
+   wl_test_send_frames(resource, id, zone, fz->count,
+                       fz->damage.x, fz->damage.y, fz->damage.w, fz->damage.h,
+                       fz->pixels_ok, fz->pixels_w, fz->pixels_h,
+                       fz->pixels_stride, fz->argb);
+   memset(&fz->damage, 0, sizeof(fz->damage));
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -614,15 +753,23 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_client_preview,
    _wl_test_cb_virtual_output_set,
    _wl_test_cb_key_code,
+   _wl_test_cb_frame_listen,
+   _wl_test_cb_frame_unlisten,
+   _wl_test_cb_get_frames,
 };
 
 static void
 _wl_test_cb_unbind(struct wl_resource *resource)
 {
+   Wl_Test_Frame_Listener *fl;
    Evas_Object *preview = wl_resource_get_user_data(resource);
+   Eina_List *l, *ll;
 
    if (preview) evas_object_del(preview);
+
    _pending_syncs = eina_list_remove(_pending_syncs, resource);
+   EINA_LIST_FOREACH_SAFE(_frame_listeners, l, ll, fl)
+     if (fl->resource == resource) _wl_test_frame_listener_free(fl);
 }
 
 static void
@@ -650,7 +797,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 15,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 16,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
@@ -675,6 +822,13 @@ E_API int
 e_modapi_shutdown(E_Module *m EINA_UNUSED)
 {
    Wl_Test_Client *tc;
+   Wl_Test_Frame_Listener *fl;
+
+   EINA_LIST_FREE(_frame_listeners, fl)
+     {
+        if (fl->listener) e_comp_canvas_frame_listener_del(fl->listener);
+        free(fl);
+     }
 
    if (_sync_job)
      {

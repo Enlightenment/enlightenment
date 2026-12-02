@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="15">
+  <interface name="wl_test" version="16">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -432,5 +432,55 @@
       <arg name="keycode" type="uint" summary="KEY_* of linux/input-event-codes.h"/>
       <arg name="pressed" type="uint" summary="1 for a press, 0 for a release"/>
     </request>
+
+    <request name="frame_listen" since="16">
+      <description summary="listen to the frames E renders">
+        Adds a frame listener, numbered by the client, through
+        e_comp_frame_listener_add(). From then on it keeps, for every zone,
+        how many frames it was told about, the bounding box of their damage
+        since the last get_frames, and what e_comp_frame_pixels_get() made
+        of the last one. A listener belongs to the connection that made it
+        and goes with it.
+      </description>
+      <arg name="id" type="uint" summary="number of the listener, chosen by the client"/>
+      <arg name="remove_id" type="uint"
+           summary="listener to delete from inside this one's callback, 0 for none"/>
+      <arg name="x" type="int" summary="zone-relative pixel to read through the frame"/>
+      <arg name="y" type="int"/>
+    </request>
+
+    <request name="frame_unlisten" since="16">
+      <description summary="delete a frame listener">
+        E stops calling it; get_frames still answers with what it saw
+        until the connection goes. Does nothing for a number that is not a
+        listener, or that is already deleted.
+      </description>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <request name="get_frames" since="16">
+      <description summary="ask what a frame listener saw in a zone">
+        Answers with a frames event and forgets the damage it reports. A
+        number that is not a listener answers with all zeros.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="zone" type="uint" summary="index of the zone"/>
+    </request>
+
+    <event name="frames" since="16">
+      <arg name="id" type="uint"/>
+      <arg name="zone" type="uint"/>
+      <arg name="count" type="uint" summary="frames of this zone since the listener was added"/>
+      <arg name="x" type="int" summary="bounding box of the damage since the last get_frames, zone-relative"/>
+      <arg name="y" type="int"/>
+      <arg name="w" type="int" summary="0 when there was no damage"/>
+      <arg name="h" type="int"/>
+      <arg name="pixels_ok" type="uint" summary="1 if pixels_get worked for the last frame"/>
+      <arg name="pixels_w" type="int" summary="what pixels_get reported for the last frame"/>
+      <arg name="pixels_h" type="int"/>
+      <arg name="pixels_stride" type="int" summary="bytes"/>
+      <arg name="argb" type="uint"
+           summary="the pixel asked for in frame_listen, read through the last frame; 0 if it is out of the frame or pixels_get failed"/>
+    </event>
   </interface>
 </protocol>

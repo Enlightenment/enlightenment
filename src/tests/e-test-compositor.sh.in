@@ -6,7 +6,7 @@
 # Environment:
 #   E_TEST_BACKEND   buffer (default) | x11 | wl, passed on as E_WL_FORCE;
 #                    or xwm, for E as an X11 window manager on $DISPLAY
-#   E_TEST_MODULE    module(s) to force-load (default: wl_test)
+#   E_TEST_MODULE    module(s) to force-load (default: wl_test; none for xwm)
 #   E_TEST_ARGS      extra command line arguments for enlightenment
 #
 # E is not relocatable from its build directory: modules are renamed to
@@ -80,10 +80,15 @@ if [ "${E_TEST_BACKEND:-buffer}" = "buffer" ]; then
 fi
 
 # xwm is E as an X11 window manager rather than a Wayland compositor. It
-# takes no E_WL_FORCE, and no wl_test either, which is a Wayland module.
+# takes no E_WL_FORCE, and no wl_test either, which is a Wayland module. It
+# loads a module only when the test asks for one with E_TEST_MODULE.
 if [ "${E_TEST_BACKEND:-buffer}" = "xwm" ]; then
     unset E_WL_FORCE E_MODULE_FORCE_LOAD
-    set --
+    if [ -n "${E_TEST_MODULE:-}" ]; then
+        set -- E_MODULE_FORCE_LOAD="$E_TEST_MODULE"
+    else
+        set --
+    fi
 else
     set -- E_WL_FORCE="${E_TEST_BACKEND:-buffer}" \
            E_MODULE_FORCE_LOAD="${E_TEST_MODULE:-wl_test}"

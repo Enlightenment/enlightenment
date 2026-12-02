@@ -779,6 +779,7 @@ _e_module_whitelist_check(void)
          "wl_drm",
          "wl_shell",
          "wl_test",
+         "frame_test",
          "wl_desktop_shell",
          "xkbswitch",
          "music-control",

@@ -23,6 +23,10 @@ if not config_h.has('HAVE_WAYLAND_ONLY')
     ['x11-maximize-restore', executable('test_x11_maximize_restore',
                                         'test_maximize_restore.c',
                                         dependencies: x11_test_deps)],
+    ['x11-frame-listener', executable('test_x11_frame_listener',
+                                      'test_frame_listener.c',
+                                      dependencies: x11_test_deps),
+     {'E_TEST_MODULE': 'frame_test'}],
     ['x11-key-binding', executable('test_x11_key_binding', 'test_key_binding.c',
                                    dependencies: x11_test_deps)],
   ]

@@ -1,4 +1,5 @@
 #include "e.h"
+#include <Evas_Engine_Buffer.h>
 
 static Eina_List *handlers;
 static Ecore_Timer *timer_post_screensaver_lock = NULL;
@@ -1102,4 +1103,194 @@ e_comp_canvas_intercept(void)
 #endif
    E_LIST_HANDLER_APPEND_PRE(handlers, ECORE_EVENT_KEY_DOWN, _e_comp_cb_key_down, NULL);
    E_LIST_HANDLER_APPEND_PRE(handlers, ECORE_EVENT_KEY_UP, _e_comp_cb_key_up, NULL);
+}
+
+struct _E_Comp_Canvas_Frame_Listener
+{
+   E_Comp_Canvas_Frame_Cb cb;
+   const void *data;
+   Eina_Bool deleted : 1;
+};
+
+struct _E_Comp_Canvas_Frame
+{
+   E_Zone *zone;
+   const Eina_Rectangle *damage;
+   unsigned int count;
+};
+
+static Eina_List *_e_comp_canvas_frame_listeners = NULL;
+static int _e_comp_canvas_frame_walking = 0;
+/* Room for the canvas rectangles of a frame and, after them, the same
+ * number clipped to a zone. Grown on demand, kept while a listener exists. */
+static Eina_Rectangle *_e_comp_canvas_frame_rects = NULL;
+static unsigned int _e_comp_canvas_frame_rects_size = 0;
+
+static void
+_e_comp_canvas_frame_render_post(void *data EINA_UNUSED, Evas *e EINA_UNUSED, void *event_info);
+
+static void
+_e_comp_canvas_frame_listeners_purge(void)
+{
+   E_Comp_Canvas_Frame_Listener *listener;
+   Eina_List *l, *ll;
+
+   EINA_LIST_FOREACH_SAFE(_e_comp_canvas_frame_listeners, l, ll, listener)
+     {
+        if (!listener->deleted) continue;
+        _e_comp_canvas_frame_listeners =
+          eina_list_remove_list(_e_comp_canvas_frame_listeners, l);
+        free(listener);
+     }
+   if (_e_comp_canvas_frame_listeners) return;
+
+   E_FREE_FUNC(_e_comp_canvas_frame_rects, free);
+   _e_comp_canvas_frame_rects_size = 0;
+   if (e_comp && e_comp->evas)
+     evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                  _e_comp_canvas_frame_render_post, NULL);
+}
+
+/* canvas holds count rectangles in canvas coordinates; clipped is room for
+ * as many more. */
+static void
+_e_comp_canvas_frame_zone_walk(E_Zone *zone, const Eina_Rectangle *canvas,
+                               Eina_Rectangle *clipped, unsigned int count)
+{
+   E_Comp_Canvas_Frame frame = { zone, clipped, 0 };
+   E_Comp_Canvas_Frame_Listener *listener;
+   Eina_Rectangle zone_rect = { zone->x, zone->y, zone->w, zone->h };
+   Eina_List *l;
+   unsigned int i;
+
+   for (i = 0; i < count; i++)
+     {
+        clipped[frame.count] = canvas[i];
+        if (!eina_rectangle_intersection(&clipped[frame.count], &zone_rect))
+          continue;
+        clipped[frame.count].x -= zone->x;
+        clipped[frame.count].y -= zone->y;
+        frame.count++;
+     }
+   if (!frame.count) return;
+
+   _e_comp_canvas_frame_walking++;
+   EINA_LIST_FOREACH(_e_comp_canvas_frame_listeners, l, listener)
+     {
+        if (listener->deleted) continue;
+        listener->cb((void *)listener->data, &frame);
+     }
+   _e_comp_canvas_frame_walking--;
+}
+
+static void
+_e_comp_canvas_frame_render_post(void *data EINA_UNUSED, Evas *e EINA_UNUSED, void *event_info)
+{
+   Evas_Event_Render_Post *post = event_info;
+   Eina_Rectangle *area;
+   Eina_List *l;
+   E_Zone *zone;
+   unsigned int count = 0, wanted;
+
+   if (!post->updated_area) return;
+
+   wanted = 2 * eina_list_count(post->updated_area);
+   if (wanted > _e_comp_canvas_frame_rects_size)
+     {
+        Eina_Rectangle *rects = realloc(_e_comp_canvas_frame_rects,
+                                        wanted * sizeof(Eina_Rectangle));
+
+        if (!rects)
+          {
+             ERR("out of memory telling listeners about a frame");
+             return;
+          }
+        _e_comp_canvas_frame_rects = rects;
+        _e_comp_canvas_frame_rects_size = wanted;
+     }
+   EINA_LIST_FOREACH(post->updated_area, l, area)
+     _e_comp_canvas_frame_rects[count++] = *area;
+
+   EINA_LIST_FOREACH(e_comp->zones, l, zone)
+     _e_comp_canvas_frame_zone_walk(zone, _e_comp_canvas_frame_rects,
+                                    _e_comp_canvas_frame_rects + count, count);
+   if (!_e_comp_canvas_frame_walking) _e_comp_canvas_frame_listeners_purge();
+}
+
+E_API E_Comp_Canvas_Frame_Listener *
+e_comp_canvas_frame_listener_add(E_Comp_Canvas_Frame_Cb cb, const void *data)
+{
+   E_Comp_Canvas_Frame_Listener *listener;
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(cb, NULL);
+   if (!e_comp || !e_comp->evas) return NULL;
+
+   listener = calloc(1, sizeof(E_Comp_Canvas_Frame_Listener));
+   if (!listener) return NULL;
+   listener->cb = cb;
+   listener->data = data;
+   if (!_e_comp_canvas_frame_listeners)
+     evas_event_callback_add(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                             _e_comp_canvas_frame_render_post, NULL);
+   _e_comp_canvas_frame_listeners =
+     eina_list_append(_e_comp_canvas_frame_listeners, listener);
+   return listener;
+}
+
+E_API void
+e_comp_canvas_frame_listener_del(E_Comp_Canvas_Frame_Listener *listener)
+{
+   EINA_SAFETY_ON_NULL_RETURN(listener);
+   listener->deleted = EINA_TRUE;
+   if (!_e_comp_canvas_frame_walking) _e_comp_canvas_frame_listeners_purge();
+}
+
+E_API E_Zone *
+e_comp_canvas_frame_zone_get(const E_Comp_Canvas_Frame *frame)
+{
+   EINA_SAFETY_ON_NULL_RETURN_VAL(frame, NULL);
+   return frame->zone;
+}
+
+E_API const Eina_Rectangle *
+e_comp_canvas_frame_damage_get(const E_Comp_Canvas_Frame *frame, unsigned int *count)
+{
+   EINA_SAFETY_ON_NULL_RETURN_VAL(frame, NULL);
+   if (count) *count = frame->count;
+   return frame->damage;
+}
+
+E_API Eina_Bool
+e_comp_canvas_frame_pixels_get(const E_Comp_Canvas_Frame *frame, const void **pixels,
+                               int *w, int *h, int *stride)
+{
+   Evas_Engine_Info_Buffer *info;
+   const E_Zone *zone;
+   int cw, ch;
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(frame, EINA_FALSE);
+   if (!eina_streq(ecore_evas_engine_name_get(e_comp->ee), "buffer")) return EINA_FALSE;
+
+   /* ecore_evas_buffer_pixels_get() renders first, which cannot be done
+    * from inside a render: read the destination buffer the engine draws
+    * into instead. */
+   info = (Evas_Engine_Info_Buffer *)evas_engine_info_get(e_comp->evas);
+   if ((!info) || (!info->info.dest_buffer) ||
+       ((info->info.depth_type != EVAS_ENGINE_BUFFER_DEPTH_ARGB32) &&
+        (info->info.depth_type != EVAS_ENGINE_BUFFER_DEPTH_RGB32)))
+     return EINA_FALSE;
+
+   ecore_evas_geometry_get(e_comp->ee, NULL, NULL, &cw, &ch);
+   zone = frame->zone;
+   if ((zone->x < 0) || (zone->y < 0) || (zone->x + zone->w > cw) ||
+       (zone->y + zone->h > ch) || (info->info.dest_buffer_row_bytes < cw * 4))
+     return EINA_FALSE;
+
+   if (pixels)
+     *pixels = (const unsigned char *)info->info.dest_buffer +
+       ((size_t)zone->y * info->info.dest_buffer_row_bytes) + (zone->x * 4);
+   if (w) *w = zone->w;
+   if (h) *h = zone->h;
+   if (stride) *stride = info->info.dest_buffer_row_bytes;
+   return EINA_TRUE;
 }
