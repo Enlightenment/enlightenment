@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="14">
+  <interface name="wl_test" version="15">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -421,5 +421,16 @@
     <event name="virtual_output_result" since="14">
       <arg name="ok" type="uint" summary="1 if E resized the output, 0 if it refused"/>
     </event>
+
+    <request name="key_code" since="15">
+      <description summary="inject a key by its evdev key code">
+        Calls e_comp_wl_input_inject_key(). Unlike key and key_modified,
+        which name a key of the us layout, this takes the code a backend
+        reads from a device, and the modifiers follow from the keys
+        injected before.
+      </description>
+      <arg name="keycode" type="uint" summary="KEY_* of linux/input-event-codes.h"/>
+      <arg name="pressed" type="uint" summary="1 for a press, 0 for a release"/>
+    </request>
   </interface>
 </protocol>

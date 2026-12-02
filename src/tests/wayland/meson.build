@@ -130,6 +130,7 @@ wl_protocol_tests = [
   ['content-type', 'test_content_type.c'],
   ['virtual-output', 'test_virtual_output.c'],
   ['virtual-output-zones', 'test_virtual_output_zones.c'],
+  ['input-inject', 'test_input_inject.c'],
 ]
 
 tk_src = files('e_wl_testkit.c')

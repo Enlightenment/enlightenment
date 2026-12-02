@@ -14,17 +14,11 @@
 E_API E_Module_Api e_modapi = { E_MODULE_API_VERSION, "Wl_Test" };
 
 typedef struct _Wl_Test_Client Wl_Test_Client;
-typedef struct _Wl_Test_Touch Wl_Test_Touch;
 
 struct _Wl_Test_Client
 {
    struct wl_listener destroy;
    unsigned int serial;
-};
-
-struct _Wl_Test_Touch
-{
-   int id, x, y;
 };
 
 static struct wl_global *_wl_test_global = NULL;
@@ -42,15 +36,6 @@ static E_Client_Hook *_client_del_hook = NULL;
  * iteration has run before sync_done goes out. */
 static Eina_List *_pending_syncs = NULL;
 static Ecore_Job *_sync_job = NULL;
-
-static Eina_List *_input_handlers = NULL;
-
-/* Touch points that are down, so touch_up lifts each where it last was. */
-static Eina_List *_touches = NULL;
-
-/* The last pointer position posted, while that motion is still queued. */
-static int _posted_x = 0, _posted_y = 0;
-static Eina_Bool _posted_pending = EINA_FALSE;
 
 static void
 _wl_test_cb_client_destroy(struct wl_listener *listener, void *data EINA_UNUSED)
@@ -440,13 +425,8 @@ _wl_test_cb_get_screensaver(struct wl_client *client EINA_UNUSED, struct wl_reso
    wl_test_send_screensaver(resource, e_screensaver_on_get());
 }
 
-/* Input is posted as ecore events, the way a backend delivers it, rather than
- * fed to evas directly. Wayland clients are reached through evas callbacks
- * on their frame, but a good part of E listens on the ecore side of the same
- * event: wl_keyboard.key and key bindings, relative pointer motion, pointer
- * constraints, popup grab dismissal and the idle timer. Feeding evas would
- * skip all of it. The buffer canvas is registered with ecore_input_evas,
- * which carries the event on to evas after E's own handlers have run. */
+/* The input requests go through the injectors a module would use, which
+ * post it as a backend delivers it. */
 static unsigned int
 _input_timestamp(void)
 {
@@ -454,100 +434,9 @@ _input_timestamp(void)
 }
 
 static void
-_input_mouse_post(int type, int device, int button, int x, int y)
-{
-   Ecore_Event_Mouse_Button *ev;
-
-   ev = calloc(1, sizeof(*ev));
-   if (!ev) return;
-
-   ev->window = e_comp->ee_win;
-   ev->event_window = e_comp->ee_win;
-   ev->root_window = e_comp->ee_win;
-   ev->timestamp = _input_timestamp();
-   ev->same_screen = 1;
-   ev->buttons = button;
-   ev->x = ev->root.x = x;
-   ev->y = ev->root.y = y;
-   ev->multi.device = device;
-   ev->multi.x = ev->multi.root.x = x;
-   ev->multi.y = ev->multi.root.y = y;
-   ev->multi.radius = 1;
-   ev->multi.radius_x = 1;
-   ev->multi.radius_y = 1;
-   ev->multi.pressure = 1.0;
-
-   ecore_event_add(type, ev, NULL, NULL);
-}
-
-static void
-_input_move_post(int device, int x, int y)
-{
-   Ecore_Event_Mouse_Move *ev;
-
-   ev = calloc(1, sizeof(*ev));
-   if (!ev) return;
-
-   ev->window = e_comp->ee_win;
-   ev->event_window = e_comp->ee_win;
-   ev->root_window = e_comp->ee_win;
-   ev->timestamp = _input_timestamp();
-   ev->same_screen = 1;
-   ev->x = ev->root.x = x;
-   ev->y = ev->root.y = y;
-   ev->multi.device = device;
-   ev->multi.x = ev->multi.root.x = x;
-   ev->multi.y = ev->multi.root.y = y;
-   ev->multi.radius = 1;
-   ev->multi.radius_x = 1;
-   ev->multi.radius_y = 1;
-   ev->multi.pressure = 1.0;
-
-   ecore_event_add(ECORE_EVENT_MOUSE_MOVE, ev, NULL, NULL);
-}
-
-/* ecore_event_add queues, so until a posted motion has been dispatched evas
- * still reports the position from before it. A button pressed in between
- * must use the posted position, or it clicks where the pointer used to be.
- * So must one during a popup grab: e_comp_wl_grab_client_mouse_move()
- * moves the pointer without telling evas, as only the popup may see it. */
-static void
-_pointer_xy_get(int *x, int *y)
-{
-   E_Client *ec = e_client_focused_get();
-
-   if (_posted_pending || (ec && e_comp_wl_client_is_grabbed(ec)))
-     {
-        *x = _posted_x;
-        *y = _posted_y;
-        return;
-     }
-   evas_pointer_canvas_xy_get(e_comp->evas, x, y);
-}
-
-static Eina_Bool
-_input_cb_mouse_move(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
-{
-   Ecore_Event_Mouse_Move *ev = event;
-
-   if ((ev->window == e_comp->ee_win) && (!ev->multi.device))
-     _posted_pending = EINA_FALSE;
-   return ECORE_CALLBACK_PASS_ON;
-}
-
-static void
-_pointer_motion(int x, int y)
-{
-   _posted_x = x;
-   _posted_y = y;
-   _posted_pending = EINA_TRUE;
-   _input_move_post(0, x, y);
-}
-
-static void
 _wl_test_cb_pointer_warp(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, int32_t x, int32_t y)
 {
-   _pointer_motion(x, y);
+   e_comp_wl_input_inject_pointer_motion(x, y, _input_timestamp());
 }
 
 static void
@@ -555,56 +444,24 @@ _wl_test_cb_pointer_move(struct wl_client *client EINA_UNUSED, struct wl_resourc
 {
    int px, py;
 
-   _pointer_xy_get(&px, &py);
-   _pointer_motion(px + dx, py + dy);
+   e_comp_wl_input_pointer_xy_get(&px, &py);
+   e_comp_wl_input_inject_pointer_motion(px + dx, py + dy, _input_timestamp());
 }
 
 static void
 _wl_test_cb_pointer_button(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t button, uint32_t pressed)
 {
-   int b, x, y;
-
-   /* evas numbers buttons from 1 in X11 order, where right and middle are
-    * the other way round from linux/input.h. */
-   switch (button)
-     {
-      case BTN_LEFT:   b = 1; break;
-      case BTN_MIDDLE: b = 2; break;
-      case BTN_RIGHT:  b = 3; break;
-      default: b = (int)(button - BTN_LEFT) + 1; break;
-     }
-
-   _pointer_xy_get(&x, &y);
-   _input_mouse_post(pressed ? ECORE_EVENT_MOUSE_BUTTON_DOWN
-                             : ECORE_EVENT_MOUSE_BUTTON_UP, 0, b, x, y);
+   e_comp_wl_input_inject_pointer_button(button, !!pressed, _input_timestamp());
 }
 
 static void
 _wl_test_cb_pointer_axis(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t direction, int32_t steps)
 {
-   Ecore_Event_Mouse_Wheel *ev;
-   int x, y;
-
-   ev = calloc(1, sizeof(*ev));
-   if (!ev) return;
-
-   _pointer_xy_get(&x, &y);
-   ev->window = e_comp->ee_win;
-   ev->event_window = e_comp->ee_win;
-   ev->root_window = e_comp->ee_win;
-   ev->timestamp = _input_timestamp();
-   ev->same_screen = 1;
-   ev->direction = direction ? 1 : 0;
-   ev->z = steps;
-   ev->x = ev->root.x = x;
-   ev->y = ev->root.y = y;
-
-   ecore_event_add(ECORE_EVENT_MOUSE_WHEEL, ev, NULL, NULL);
+   e_comp_wl_input_inject_pointer_axis(!!direction, steps, _input_timestamp());
 }
 
-/* ecore_input_evas turns an event with a non-zero multi.device into an evas
- * multi event, and E forwards that device number as the wl_touch id. Device
- * 0 is the pointer, which is why the protocol rejects touch id 0. */
+/* The device number of a touch point is the wl_touch id E sends, and 0 is
+ * the pointer's, which is why the protocol rejects touch id 0. */
 static Eina_Bool
 _wl_test_touch_id_check(struct wl_resource *resource, int32_t id)
 {
@@ -614,62 +471,25 @@ _wl_test_touch_id_check(struct wl_resource *resource, int32_t id)
    return EINA_FALSE;
 }
 
-static Wl_Test_Touch *
-_wl_test_touch_find(int32_t id)
-{
-   Wl_Test_Touch *t;
-   Eina_List *l;
-
-   EINA_LIST_FOREACH(_touches, l, t)
-     {
-        if (t->id == id) return t;
-     }
-   return NULL;
-}
-
 static void
 _wl_test_cb_touch_down(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id, int32_t x, int32_t y)
 {
-   Wl_Test_Touch *t;
-
    if (!_wl_test_touch_id_check(resource, id)) return;
-   t = _wl_test_touch_find(id);
-   if (!t)
-     {
-        t = calloc(1, sizeof(*t));
-        if (!t) return;
-        t->id = id;
-        _touches = eina_list_append(_touches, t);
-     }
-   t->x = x;
-   t->y = y;
-   _input_mouse_post(ECORE_EVENT_MOUSE_BUTTON_DOWN, id, 1, x, y);
+   e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_DOWN, _input_timestamp());
 }
 
 static void
 _wl_test_cb_touch_move(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id, int32_t x, int32_t y)
 {
-   Wl_Test_Touch *t;
-
    if (!_wl_test_touch_id_check(resource, id)) return;
-   t = _wl_test_touch_find(id);
-   if (!t) return;
-   t->x = x;
-   t->y = y;
-   _input_move_post(id, x, y);
+   e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_MOVE, _input_timestamp());
 }
 
 static void
 _wl_test_cb_touch_up(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id)
 {
-   Wl_Test_Touch *t;
-
    if (!_wl_test_touch_id_check(resource, id)) return;
-   t = _wl_test_touch_find(id);
-   if (!t) return;
-   _touches = eina_list_remove(_touches, t);
-   _input_mouse_post(ECORE_EVENT_MOUSE_BUTTON_UP, id, 1, t->x, t->y);
-   free(t);
+   e_comp_wl_input_inject_touch(id, 0, 0, E_COMP_WL_TOUCH_UP, _input_timestamp());
 }
 
 /* E's own generator, the one behind the keyboard_send action: it maps the
@@ -758,6 +578,12 @@ _wl_test_cb_virtual_output_set(struct wl_client *client EINA_UNUSED, struct wl_r
                                       e_comp_wl_virtual_output_set(id, w, h, scale));
 }
 
+static void
+_wl_test_cb_key_code(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t keycode, uint32_t pressed)
+{
+   e_comp_wl_input_inject_key(keycode, !!pressed, _input_timestamp());
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -787,6 +613,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_format_alpha,
    _wl_test_cb_client_preview,
    _wl_test_cb_virtual_output_set,
+   _wl_test_cb_key_code,
 };
 
 static void
@@ -823,7 +650,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 14,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 15,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
@@ -839,11 +666,6 @@ e_modapi_init(E_Module *m)
    wl_display_add_client_created_listener(e_comp_wl->wl.disp,
                                           &_client_created_listener);
 
-   /* Before E's own handler, which cancels a motion a pointer constraint
-    * swallowed: this one must still see it to clear the posted position. */
-   E_LIST_HANDLER_APPEND_PRE(_input_handlers, ECORE_EVENT_MOUSE_MOVE,
-                             _input_cb_mouse_move, NULL);
-
    INF("wl_test: test interface active - this build is not for production");
 
    return m;
@@ -853,9 +675,6 @@ E_API int
 e_modapi_shutdown(E_Module *m EINA_UNUSED)
 {
    Wl_Test_Client *tc;
-
-   E_FREE_LIST(_input_handlers, ecore_event_handler_del);
-   E_FREE_LIST(_touches, free);
 
    if (_sync_job)
      {

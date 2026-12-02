@@ -10,6 +10,9 @@
 E_API int E_EVENT_TEXT_INPUT_PANEL_VISIBILITY_CHANGE = -1;
 static xkb_keycode_t (*_xkb_keymap_key_by_name)(void *, const char *);
 static void _e_comp_wl_input_context_keymap_set(struct xkb_keymap *keymap, struct xkb_context *context);
+static void _e_comp_wl_input_inject_init(void);
+static void _e_comp_wl_input_inject_shutdown(void);
+static void _e_comp_wl_input_inject_motion_free(void *data, void *ev);
 
 static Eina_Hash *input_gen_modifiers;
 
@@ -514,6 +517,8 @@ e_comp_wl_input_init(void)
 
    _xkb_keymap_key_by_name = dlsym(NULL, "xkb_keymap_key_by_name");
 
+   _e_comp_wl_input_inject_init();
+
     if (cached_keymap)
       _e_comp_wl_input_context_keymap_set(cached_keymap, cached_context);
     else
@@ -535,6 +540,7 @@ e_comp_wl_input_shutdown(void)
    struct wl_resource *res;
 
    E_FREE_FUNC(input_gen_modifiers, eina_hash_free);
+   _e_comp_wl_input_inject_shutdown();
 
    /* destroy pointer resources */
    EINA_LIST_FREE(e_comp_wl->ptr.resources, res)
@@ -1020,4 +1026,432 @@ e_comp_wl_input_keyboard_event_generate(const char *key, int mods, Eina_Bool up)
    _event_generate(key, keyname, mods, up);
    if (up)
      _event_generate_mods(mods, up);
+}
+
+/* Input is posted as ecore events, the way a backend delivers it, rather than
+ * fed to evas directly. Wayland clients are reached through evas callbacks
+ * on their frame, but a good part of E listens on the ecore side of the same
+ * event: wl_keyboard.key and key bindings, relative pointer motion, pointer
+ * constraints, popup grab dismissal and the idle timer. Feeding evas would
+ * skip all of it. The buffer canvas is registered with ecore_input_evas,
+ * which carries the event on to evas after E's own handlers have run. */
+
+typedef struct
+{
+   int id, x, y;
+} E_Comp_Wl_Input_Touch;
+
+/* The last pointer position posted and how many posted motions are still
+ * queued. */
+static int _inject_x = 0, _inject_y = 0;
+static int _inject_motions_queued = 0;
+
+/* The position of the last pointer motion dispatched, whoever posted it. */
+static int _dispatched_x = 0, _dispatched_y = 0;
+static Eina_Bool _dispatched_seen = EINA_FALSE;
+
+static Eina_List *_inject_handlers = NULL;
+
+/* Touch points that are down, so a touch lifts where it last was. */
+static Eina_List *_inject_touches = NULL;
+
+/* What the keys injected so far add up to. E's own state only follows once
+ * a posted key is dispatched, and a key posted right after a modifier must
+ * already see it. So this state exists for the keys posted and not yet
+ * dispatched: while none is queued, it takes the locks and the layout from
+ * E's state again, which other devices may have changed. The keymap is held
+ * so that it is told from a new one. */
+static struct xkb_keymap *_inject_keymap = NULL;
+static struct xkb_state *_inject_state = NULL;
+static int _inject_keys_queued = 0;
+
+/* The evdev codes of the injected keys that are down, as a key is down once
+ * however often a remote peer repeats its press. */
+static Eina_List *_inject_held = NULL;
+
+static void
+_e_comp_wl_input_inject_mouse_post(int type, int device, int button,
+                                   int x, int y, unsigned int timestamp)
+{
+   Ecore_Event_Mouse_Button *ev;
+
+   ev = calloc(1, sizeof(*ev));
+   if (!ev) return;
+
+   ev->window = e_comp->ee_win;
+   ev->event_window = e_comp->ee_win;
+   ev->root_window = e_comp->ee_win;
+   ev->timestamp = timestamp;
+   ev->same_screen = 1;
+   ev->buttons = button;
+   ev->x = ev->root.x = x;
+   ev->y = ev->root.y = y;
+   ev->multi.device = device;
+   ev->multi.x = ev->multi.root.x = x;
+   ev->multi.y = ev->multi.root.y = y;
+   ev->multi.radius = 1;
+   ev->multi.radius_x = 1;
+   ev->multi.radius_y = 1;
+   ev->multi.pressure = 1.0;
+
+   ecore_event_add(type, ev, NULL, NULL);
+}
+
+/* Called once the event has been dispatched, whatever became of it. */
+static void
+_e_comp_wl_input_inject_motion_free(void *data EINA_UNUSED, void *ev)
+{
+   _inject_motions_queued--;
+   free(ev);
+}
+
+static void
+_e_comp_wl_input_inject_move_post(int device, int x, int y, unsigned int timestamp)
+{
+   Ecore_Event_Mouse_Move *ev;
+
+   ev = calloc(1, sizeof(*ev));
+   if (!ev) return;
+
+   ev->window = e_comp->ee_win;
+   ev->event_window = e_comp->ee_win;
+   ev->root_window = e_comp->ee_win;
+   ev->timestamp = timestamp;
+   ev->same_screen = 1;
+   ev->x = ev->root.x = x;
+   ev->y = ev->root.y = y;
+   ev->multi.device = device;
+   ev->multi.x = ev->multi.root.x = x;
+   ev->multi.y = ev->multi.root.y = y;
+   ev->multi.radius = 1;
+   ev->multi.radius_x = 1;
+   ev->multi.radius_y = 1;
+   ev->multi.pressure = 1.0;
+
+   if (device)
+     {
+        ecore_event_add(ECORE_EVENT_MOUSE_MOVE, ev, NULL, NULL);
+        return;
+     }
+   _inject_motions_queued++;
+   ecore_event_add(ECORE_EVENT_MOUSE_MOVE, ev,
+                   _e_comp_wl_input_inject_motion_free, NULL);
+}
+
+static Eina_Bool
+_e_comp_wl_input_inject_cb_mouse_move(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
+{
+   Ecore_Event_Mouse_Move *ev = event;
+
+   if ((ev->window == e_comp->ee_win) && (!ev->multi.device))
+     {
+        _dispatched_x = ev->x;
+        _dispatched_y = ev->y;
+        _dispatched_seen = EINA_TRUE;
+     }
+   return ECORE_CALLBACK_PASS_ON;
+}
+
+static void
+_e_comp_wl_input_inject_init(void)
+{
+   /* Before E's own handler, which cancels a motion a pointer constraint
+    * swallowed: this one must still see it to know where the pointer is. */
+   E_LIST_HANDLER_APPEND_PRE(_inject_handlers, ECORE_EVENT_MOUSE_MOVE,
+                             _e_comp_wl_input_inject_cb_mouse_move, NULL);
+}
+
+static void
+_e_comp_wl_input_inject_shutdown(void)
+{
+   E_FREE_LIST(_inject_handlers, ecore_event_handler_del);
+   E_FREE_LIST(_inject_touches, free);
+   _inject_held = eina_list_free(_inject_held);
+   _dispatched_seen = EINA_FALSE;
+   E_FREE_FUNC(_inject_state, xkb_state_unref);
+   E_FREE_FUNC(_inject_keymap, xkb_keymap_unref);
+}
+
+/* ecore_event_add queues, so until a posted motion has been dispatched evas
+ * still reports the position from before it. A button pressed in between
+ * must use the posted position, or it clicks where the pointer used to be.
+ * Once dispatched, the position is the one of the last motion, not evas's,
+ * as e_comp_wl_grab_client_mouse_move() moves the pointer during a popup
+ * grab without telling evas, as only the popup may see it. */
+E_API void
+e_comp_wl_input_pointer_xy_get(int *x, int *y)
+{
+   if (_inject_motions_queued)
+     {
+        if (x) *x = _inject_x;
+        if (y) *y = _inject_y;
+     }
+   else if (_dispatched_seen)
+     {
+        if (x) *x = _dispatched_x;
+        if (y) *y = _dispatched_y;
+     }
+   else
+     evas_pointer_canvas_xy_get(e_comp->evas, x, y);
+}
+
+E_API void
+e_comp_wl_input_inject_pointer_motion(int x, int y, unsigned int timestamp)
+{
+   _inject_x = x;
+   _inject_y = y;
+   _e_comp_wl_input_inject_move_post(0, x, y, timestamp);
+}
+
+E_API void
+e_comp_wl_input_inject_pointer_button(unsigned int button, Eina_Bool pressed, unsigned int timestamp)
+{
+   int b, x, y;
+
+   /* evas numbers buttons from 1 in X11 order, where right and middle are
+    * the other way round from linux/input.h. */
+   switch (button)
+     {
+      case BTN_LEFT:   b = 1; break;
+      case BTN_MIDDLE: b = 2; break;
+      case BTN_RIGHT:  b = 3; break;
+      default: b = (int)(button - BTN_LEFT) + 1; break;
+     }
+
+   e_comp_wl_input_pointer_xy_get(&x, &y);
+   _e_comp_wl_input_inject_mouse_post(pressed ? ECORE_EVENT_MOUSE_BUTTON_DOWN
+                              : ECORE_EVENT_MOUSE_BUTTON_UP, 0, b, x, y, timestamp);
+}
+
+E_API void
+e_comp_wl_input_inject_pointer_axis(Eina_Bool horizontal, int steps, unsigned int timestamp)
+{
+   Ecore_Event_Mouse_Wheel *ev;
+   int x, y;
+
+   ev = calloc(1, sizeof(*ev));
+   if (!ev) return;
+
+   e_comp_wl_input_pointer_xy_get(&x, &y);
+   ev->window = e_comp->ee_win;
+   ev->event_window = e_comp->ee_win;
+   ev->root_window = e_comp->ee_win;
+   ev->timestamp = timestamp;
+   ev->same_screen = 1;
+   ev->direction = horizontal ? 1 : 0;
+   ev->z = steps;
+   ev->x = ev->root.x = x;
+   ev->y = ev->root.y = y;
+
+   ecore_event_add(ECORE_EVENT_MOUSE_WHEEL, ev, NULL, NULL);
+}
+
+static E_Comp_Wl_Input_Touch *
+_e_comp_wl_input_inject_touch_find(int id)
+{
+   E_Comp_Wl_Input_Touch *t;
+   Eina_List *l;
+
+   EINA_LIST_FOREACH(_inject_touches, l, t)
+     {
+        if (t->id == id) return t;
+     }
+   return NULL;
+}
+
+/* ecore_input_evas turns an event with a non-zero multi.device into an evas
+ * multi event, and E forwards that device number as the wl_touch id. Device
+ * 0 is the pointer, which is why a touch id has to be positive. */
+E_API void
+e_comp_wl_input_inject_touch(int id, int x, int y, E_Comp_Wl_Touch_Phase phase,
+                             unsigned int timestamp)
+{
+   E_Comp_Wl_Input_Touch *t;
+
+   EINA_SAFETY_ON_TRUE_RETURN(id <= 0);
+
+   t = _e_comp_wl_input_inject_touch_find(id);
+   switch (phase)
+     {
+      case E_COMP_WL_TOUCH_DOWN:
+        if (!t)
+          {
+             t = calloc(1, sizeof(*t));
+             if (!t) return;
+             t->id = id;
+             _inject_touches = eina_list_append(_inject_touches, t);
+          }
+        t->x = x;
+        t->y = y;
+        _e_comp_wl_input_inject_mouse_post(ECORE_EVENT_MOUSE_BUTTON_DOWN, id, 1, x, y, timestamp);
+        break;
+
+      case E_COMP_WL_TOUCH_MOVE:
+        if (!t) return;
+        t->x = x;
+        t->y = y;
+        _e_comp_wl_input_inject_move_post(id, x, y, timestamp);
+        break;
+
+      case E_COMP_WL_TOUCH_UP:
+        if (!t) return;
+        _inject_touches = eina_list_remove(_inject_touches, t);
+        _e_comp_wl_input_inject_mouse_post(ECORE_EVENT_MOUSE_BUTTON_UP, id, 1, t->x, t->y,
+                                           timestamp);
+        free(t);
+        break;
+     }
+}
+
+/* An Ecore_Event_Key modifier for each xkb modifier a key event reports.
+ * The lock bits are set when the modifier is locked rather than held. AltGr
+ * is the level three modifier, which the ISO_Level3_Shift key sets. */
+static const struct
+{
+   const char *name;
+   unsigned int modifier;
+   unsigned int lock;
+} _inject_modifiers[] =
+{
+   { XKB_MOD_NAME_CTRL, ECORE_EVENT_MODIFIER_CTRL, 0 },
+   { XKB_MOD_NAME_ALT, ECORE_EVENT_MODIFIER_ALT, 0 },
+   { XKB_MOD_NAME_SHIFT, ECORE_EVENT_MODIFIER_SHIFT, 0 },
+   { XKB_MOD_NAME_LOGO, ECORE_EVENT_MODIFIER_WIN, 0 },
+   { "LevelThree", ECORE_EVENT_MODIFIER_ALTGR, 0 },
+   { XKB_MOD_NAME_NUM, ECORE_EVENT_MODIFIER_NUM, ECORE_EVENT_LOCK_NUM },
+   { XKB_MOD_NAME_CAPS, ECORE_EVENT_MODIFIER_CAPS, ECORE_EVENT_LOCK_CAPS },
+};
+
+static struct xkb_state *
+_e_comp_wl_input_inject_key_state_get(void)
+{
+   struct xkb_state *state = _inject_state;
+
+   if (!e_comp_wl->xkb.keymap) return NULL;
+   if (_inject_keymap != e_comp_wl->xkb.keymap)
+     {
+        E_FREE_FUNC(_inject_state, xkb_state_unref);
+        E_FREE_FUNC(_inject_keymap, xkb_keymap_unref);
+        _inject_held = eina_list_free(_inject_held);
+        _inject_keymap = xkb_keymap_ref(e_comp_wl->xkb.keymap);
+        state = _inject_state = xkb_state_new(_inject_keymap);
+        if (!state) return NULL;
+     }
+
+   if ((!_inject_keys_queued) && e_comp_wl->xkb.state)
+     xkb_state_update_mask(state,
+                           xkb_state_serialize_mods(state, XKB_STATE_MODS_DEPRESSED),
+                           xkb_state_serialize_mods(e_comp_wl->xkb.state,
+                                                    XKB_STATE_MODS_LATCHED),
+                           xkb_state_serialize_mods(e_comp_wl->xkb.state,
+                                                    XKB_STATE_MODS_LOCKED),
+                           0, 0,
+                           xkb_state_serialize_layout(e_comp_wl->xkb.state,
+                                                      XKB_STATE_LAYOUT_EFFECTIVE));
+   return state;
+}
+
+static void
+_e_comp_wl_input_inject_keysym_name_get(xkb_keysym_t sym, xkb_keycode_t code, char *buf, int size)
+{
+   if (xkb_keysym_get_name(sym, buf, size) > 0) return;
+   snprintf(buf, size, "Keycode-%u", code);
+}
+
+/* Called once the event has been dispatched, whatever became of it. */
+static void
+_e_comp_wl_input_inject_key_free(void *data EINA_UNUSED, void *ev)
+{
+   _inject_keys_queued--;
+   free(ev);
+}
+
+E_API void
+e_comp_wl_input_inject_key(unsigned int keycode, Eina_Bool pressed, unsigned int timestamp)
+{
+   Ecore_Event_Key *ev;
+   Eina_List *held;
+   struct xkb_state *state;
+   const xkb_keysym_t *syms;
+   xkb_keycode_t code;
+   xkb_keysym_t sym;
+   xkb_layout_index_t layout;
+   char key[64], keyname[64], string[16] = "";
+   unsigned int modifiers = 0, i;
+   int key_len, name_len, string_len;
+
+   EINA_SAFETY_ON_NULL_RETURN(e_comp_wl);
+   state = _e_comp_wl_input_inject_key_state_get();
+   EINA_SAFETY_ON_NULL_RETURN(state);
+
+   /* A code that is not a key of the keymap is dropped here, before it
+    * could be taken for one by the bindings or the client. Evdev codes
+    * are 8 below the xkb ones. */
+   if (keycode > (XKB_KEYCODE_MAX - 8))
+     {
+        WRN("key code %u is out of range", keycode);
+        return;
+     }
+   code = keycode + 8;
+   layout = xkb_state_key_get_layout(state, code);
+   if ((layout == XKB_LAYOUT_INVALID) ||
+       (xkb_keymap_key_get_syms_by_level(_inject_keymap, code, layout, 0, &syms) < 1))
+     {
+        WRN("key code %u is not in the keymap", keycode);
+        return;
+     }
+
+   /* A press of a key that is down is a repeat, and a release of one that is
+    * not down is nothing: E drops the first, and the xkb state would count
+    * the press twice and keep the key's modifier after its release. */
+   held = eina_list_data_find_list(_inject_held, (void *)(uintptr_t)keycode);
+   if (pressed == !!held) return;
+   if (pressed)
+     _inject_held = eina_list_append(_inject_held, (void *)(uintptr_t)keycode);
+   else
+     _inject_held = eina_list_remove_list(_inject_held, held);
+
+   /* As ecore_wl2 and ecore_x report it: the name is the key without
+    * modifiers, the key what the held modifiers make of it, and the
+    * modifiers are those held before this key. */
+   sym = xkb_state_key_get_one_sym(state, code);
+   _e_comp_wl_input_inject_keysym_name_get(syms[0], code, keyname, sizeof(keyname));
+   _e_comp_wl_input_inject_keysym_name_get(sym, code, key, sizeof(key));
+   if (xkb_state_key_get_utf8(state, code, string, sizeof(string)) < 1)
+     string[0] = '\0';
+   for (i = 0; i < EINA_C_ARRAY_LENGTH(_inject_modifiers); i++)
+     {
+        if (xkb_state_mod_name_is_active(state, _inject_modifiers[i].name,
+                                         XKB_STATE_MODS_DEPRESSED |
+                                         XKB_STATE_MODS_LATCHED) > 0)
+          modifiers |= _inject_modifiers[i].modifier;
+        if (_inject_modifiers[i].lock &&
+            (xkb_state_mod_name_is_active(state, _inject_modifiers[i].name,
+                                          XKB_STATE_MODS_LOCKED) > 0))
+          modifiers |= _inject_modifiers[i].lock;
+     }
+   xkb_state_update_key(state, code, pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
+
+   name_len = strlen(keyname);
+   key_len = strlen(key);
+   string_len = strlen(string);
+   ev = calloc(1, sizeof(*ev) + name_len + key_len + string_len + 3);
+   if (!ev) return;
+
+   ev->keyname = (char *)(ev + 1);
+   ev->key = ev->keyname + name_len + 1;
+   ev->compose = string_len ? ev->key + key_len + 1 : NULL;
+   ev->string = ev->compose;
+   strcpy((char *)ev->keyname, keyname);
+   strcpy((char *)ev->key, key);
+   if (string_len) strcpy((char *)ev->compose, string);
+
+   ev->window = e_comp->ee_win;
+   ev->event_window = e_comp->ee_win;
+   ev->timestamp = timestamp;
+   ev->modifiers = modifiers;
+   ev->keycode = code;
+   _inject_keys_queued++;
+   ecore_event_add(pressed ? ECORE_EVENT_KEY_DOWN : ECORE_EVENT_KEY_UP, ev,
+                   _e_comp_wl_input_inject_key_free, NULL);
 }
