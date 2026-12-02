@@ -567,8 +567,7 @@ _e_comp_wl_data_device_selection_set(void *data EINA_UNUSED, E_Comp_Wl_Data_Sour
 
    if (sel_source)
      {
-        if (!e_comp_wl->clipboard.xwl_owner)
-          wl_list_remove(&e_comp_wl->selection.data_source_listener.link);
+        wl_list_remove(&e_comp_wl->selection.data_source_listener.link);
         if (sel_source->cancelled)
           sel_source->cancelled(sel_source);
         e_comp_wl->selection.data_source = NULL;
@@ -929,14 +928,11 @@ _e_comp_wl_clipboard_offer_create(E_Comp_Wl_Clipboard_Source *source, int fd)
 }
 
 static Eina_Bool
-_e_comp_wl_clipboard_source_save(void *data EINA_UNUSED, Ecore_Fd_Handler *handler)
+_e_comp_wl_clipboard_source_save(void *data, Ecore_Fd_Handler *handler)
 {
-   E_Comp_Wl_Clipboard_Source *source;
+   E_Comp_Wl_Clipboard_Source *source = data;
    char *p;
    int len, size;
-
-   if (!(source = (E_Comp_Wl_Clipboard_Source *)e_comp_wl->clipboard.source))
-     return ECORE_CALLBACK_CANCEL;
 
    /* extend contents buffer */
    if ((source->contents.alloc - source->contents.size) < CLIPBOARD_CHUNK)
@@ -949,16 +945,18 @@ _e_comp_wl_clipboard_source_save(void *data EINA_UNUSED, Ecore_Fd_Handler *handl
    size = source->contents.alloc - source->contents.size;
    len = read(source->fd, p, size);
 
-   if (len == 0)
+   if (len <= 0)
      {
         ecore_main_fd_handler_del(handler);
         close(source->fd);
         source->fd_handler = NULL;
-     }
-   else if (len < 0)
-     {
-        e_comp_wl_clipboard_source_unref(source);
-        e_comp_wl->clipboard.source = NULL;
+        /* A failed read drops the copy, unless it is no longer the one E
+         * keeps: a paste still under way is all that holds it then. */
+        if ((len < 0) && (source == e_comp_wl->clipboard.source))
+          {
+             e_comp_wl->clipboard.source = NULL;
+             e_comp_wl_clipboard_source_unref(source);
+          }
      }
    else
      {
@@ -1644,7 +1642,7 @@ e_comp_wl_clipboard_source_create(const char *mime_type, uint32_t serial, int fd
         source->fd_handler =
           ecore_main_fd_handler_file_add(fd, ECORE_FD_READ | ECORE_FD_ERROR,
                                          _e_comp_wl_clipboard_source_save,
-                                         e_comp->wl_comp_data, NULL, NULL);
+                                         source, NULL, NULL);
         if (!source->fd_handler)
           {
              _mime_types_free(&source->data_source);
@@ -1682,3 +1680,41 @@ e_comp_wl_clipboard_source_unref(E_Comp_Wl_Clipboard_Source *source)
    free(source);
 }
 
+E_API void
+e_comp_wl_data_selection_release(void)
+{
+   E_Comp_Wl_Clipboard_Source *saved = e_comp_wl->clipboard.source;
+   uint32_t serial = e_comp_wl->selection.serial;
+
+   /* Taken off first, so that the signal of the owner going does not offer
+    * the saved copy again. */
+   e_comp_wl->clipboard.source = NULL;
+   if (e_comp_wl->selection.data_source)
+     {
+        _e_comp_wl_data_device_selection_set(e_comp->wl_comp_data, NULL,
+                                             wl_display_next_serial(e_comp_wl->wl.disp));
+        /* Clients copy with the serial of an input event: an owner that is
+         * not a client does not make theirs older. */
+        e_comp_wl->selection.serial = serial;
+     }
+   if (saved) e_comp_wl_clipboard_source_unref(saved);
+}
+
+E_API void
+e_comp_wl_data_selection_adopt(E_Comp_Wl_Clipboard_Source *source, Ecore_Window owner)
+{
+   EINA_SAFETY_ON_NULL_RETURN(source);
+
+   e_comp_wl_data_selection_release();
+   e_comp_wl->clipboard.source = source;
+   e_comp_wl->clipboard.xwl_owner = owner;
+   e_comp_wl->selection.data_source = &source->data_source;
+   e_comp_wl->selection.data_source_listener.notify =
+     _e_comp_wl_data_device_destroy_selection_data_source;
+   wl_signal_add(&source->data_source.destroy_signal,
+                 &e_comp_wl->selection.data_source_listener);
+   wl_signal_emit(&e_comp_wl->selection.signal, e_comp->wl_comp_data);
+   /* release told the client that has the keyboard focus there is nothing. */
+   if (e_comp_wl->kbd.enabled && e_comp_wl->kbd.focus)
+     e_comp_wl_data_device_keyboard_focus_set();
+}

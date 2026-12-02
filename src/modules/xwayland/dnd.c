@@ -146,9 +146,8 @@ _xwayland_send_send(E_Comp_Wl_Data_Source *source EINA_UNUSED, const char* mime_
 }
 
 static void
-_xwayland_send_cancelled(E_Comp_Wl_Data_Source *source)
+_xwayland_send_cancelled(E_Comp_Wl_Data_Source *source EINA_UNUSED)
 {
-   e_comp_wl_clipboard_source_unref((void*)source);
 }
 
 static void
@@ -252,20 +251,16 @@ _xwl_fixes_selection_notify(void *d EINA_UNUSED, int t EINA_UNUSED, Ecore_X_Even
      {
         if (ev->owner)
           {
-             if (e_comp_wl->selection.data_source)
-               {
-                  E_Comp_Wl_Data_Source *psource = e_comp_wl->selection.data_source;
-                  if (psource->cancelled)
-                    psource->cancelled(psource);
-               }
-             e_comp_wl->clipboard.source = NULL;
-             e_comp_wl->selection.data_source = NULL;
+             e_comp_wl_data_selection_release();
              e_comp_wl->clipboard.xwl_owner = ev->owner;
              xconvertselection(ecore_x_display_get(), ECORE_X_ATOM_SELECTION_CLIPBOARD,
                ECORE_X_ATOM_SELECTION_TARGETS, xwl_dnd_atom, e_comp->cm_selection, 0);
           }
-        else
-          e_comp_wl->clipboard.xwl_owner = 0;
+        else if (e_comp_wl->clipboard.xwl_owner)
+          {
+             e_comp_wl_data_selection_release();
+             e_comp_wl->clipboard.xwl_owner = 0;
+          }
      }
    return ECORE_CALLBACK_RENEW;
 }
@@ -322,6 +317,10 @@ _xwl_selection_notify(void *d EINA_UNUSED, int t EINA_UNUSED, Ecore_X_Event_Sele
              E_Comp_Wl_Data_Source *dsource;
              int i;
 
+             /* The owner let go, or a Wayland client or E took the clipboard
+              * since the question was asked. */
+             if (!e_comp_wl->clipboard.xwl_owner) return ECORE_CALLBACK_RENEW;
+
              source = e_comp_wl_clipboard_source_create(NULL, 0, -1);
              dsource = e_comp_wl_data_manager_source_create(e_comp_wl->xwl_client,
                e_comp_wl->mgr.resource, 0);
@@ -335,13 +334,10 @@ _xwl_selection_notify(void *d EINA_UNUSED, int t EINA_UNUSED, Ecore_X_Event_Sele
                     eina_array_push(source->data_source.mime_types, eina_stringshare_add(tgs->targets[i]));
                  }
 
-             e_comp_wl->clipboard.source = source;
-             e_comp_wl->selection.data_source = &source->data_source;
              source->data_source.resource = dsource->resource;
              source->data_source.send = _xwayland_send_send;
              source->data_source.cancelled = _xwayland_send_cancelled;
-             if (e_client_has_xwindow(e_client_focused_get()))
-               e_comp_wl_data_device_keyboard_focus_set();
+             e_comp_wl_data_selection_adopt(source, e_comp_wl->clipboard.xwl_owner);
              return ECORE_CALLBACK_RENEW;
           }
      }
@@ -529,6 +525,8 @@ dnd_shutdown(void)
    Xfer_Data *xd;
 
    E_FREE_LIST(handlers, ecore_event_handler_del);
+   /* The source of an X11 owner calls into this module. */
+   if (e_comp_wl->clipboard.xwl_owner) e_comp_wl_data_selection_release();
    E_FREE_FUNC(pipes, eina_hash_free);
    while (xfer_data_list)
      {

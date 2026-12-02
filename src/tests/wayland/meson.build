@@ -192,7 +192,10 @@ if get_option('xwayland') and not config_h.has('HAVE_WAYLAND_ONLY')
     ['test_xwayland.c', tk_src, test_proto_src],
     dependencies: [dependency('wayland-client'), dep_ecore_x, dep_ecore],
   )
-  foreach scenario: ['close', 'restore', 'early-map', 'paste-saved']
+  foreach scenario: ['close', 'restore', 'early-map', 'paste-saved', 'keep-owner',
+                     'double-copy', 'double-leave', 'copy-before-answer',
+                     'take-while-saving', 'paste-while-saving', 'old-serial',
+                     'copy-while-focused']
     test('wl-xwayland-' + scenario,
       run_nested,
       args: [test_xwayland, scenario],

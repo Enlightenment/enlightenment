@@ -105,6 +105,25 @@ E_API struct wl_resource *e_comp_wl_data_find_for_client(struct wl_client *clien
 E_API void e_comp_wl_data_source_toplevel_set(E_Comp_Wl_Data_Source *source, E_Client *ec, int x, int y);
 E_API E_Comp_Wl_Data_Source *e_comp_wl_data_manager_source_create(struct wl_client *client, struct wl_resource *resource, uint32_t id);
 E_API void e_comp_wl_clipboard_source_unref(E_Comp_Wl_Clipboard_Source *source);
+/* For an owner of the clipboard that is not a Wayland client, as xwayland's
+ * X11 clients are. The clipboard role (e_comp_wl->clipboard.source) holds
+ * one reference on its source, and E drops it when the source stops being
+ * the clipboard.
+ *
+ * release empties the clipboard: the owner is cancelled, E's saved copy of
+ * a Wayland owner is dropped, selection.signal is emitted and the client
+ * that has the keyboard focus is told there is no selection. The serial
+ * clients must beat to copy is left as it was. adopt releases whatever is
+ * there, then makes source the selection and the clipboard role, emits the
+ * signal, and offers it to the client that has the keyboard focus. source
+ * comes from e_comp_wl_clipboard_source_create(), with the send and
+ * cancelled of its owner, and is not the source that already is the
+ * clipboard: adopt takes the caller's reference, and cancelled is told the
+ * source is no longer the selection, which does not end it. owner is the
+ * X11 window that owns the clipboard, and stays
+ * e_comp_wl->clipboard.xwl_owner for as long as source is the selection. */
+E_API void e_comp_wl_data_selection_release(void);
+E_API void e_comp_wl_data_selection_adopt(E_Comp_Wl_Clipboard_Source *source, Ecore_Window owner);
 E_API E_Comp_Wl_Clipboard_Source *e_comp_wl_clipboard_source_create(const char *mime_type, uint32_t serial, int fd);
 # endif
 #endif

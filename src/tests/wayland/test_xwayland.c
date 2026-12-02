@@ -17,6 +17,26 @@
  *   paste-saved  A Wayland client copies and destroys its source. E keeps
  *              the copy, which has no wl_data_source of its own, and an X
  *              client pastes it.
+ *   keep-owner   An X client takes the clipboard over a Wayland client's
+ *              copy. The Wayland client then destroys the source it was
+ *              cancelled with, which must not take the clipboard from the
+ *              X client. When the X client lets go of the clipboard, it
+ *              is empty.
+ *   take-while-saving
+ *              An X client takes the clipboard while E is still reading a
+ *              Wayland client's copy.
+ *   paste-while-saving
+ *              The same, with a paste of E's copy under way.
+ *   old-serial A Wayland client copies, after an X client did, with the
+ *              serial of a key from before.
+ *   copy-while-focused
+ *              An X client copies while a Wayland client has the focus.
+ *   double-copy  An X client sets the clipboard twice in a row, and a
+ *              Wayland client copies over it.
+ *   double-leave Likewise, and the X client then lets go of it.
+ *   copy-before-answer
+ *              A Wayland client copies after an X client has taken the
+ *              clipboard and before E has the answer to what it offers.
  *
  * Every scenario ends with the client closing, so each also checks that E
  * still finds the window from its X window id.
@@ -29,6 +49,7 @@
 #include <time.h>
 #include <Ecore.h>
 #include <Ecore_X.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "e_wl_clipboardkit.h"
@@ -194,8 +215,11 @@ _restore(Tk *tk)
 }
 
 #define APP_WL "E.test.xwayland.wl"
+#define APP_WL2 "E.test.xwayland.wl2"
 #define MIME "text/plain"
 #define COPY_TEXT "copied by a client"
+/* What E offers of an X client's clipboard, from the targets it answers. */
+#define X_TYPE "UTF8_STRING"
 
 static char x_got[256];
 static int x_got_count;
@@ -264,6 +288,390 @@ _paste_saved(Tk *tk)
    tk_disconnect(a.tk);
 }
 
+static Eina_Bool
+_x_targets(char *target EINA_UNUSED, void *data EINA_UNUSED, int size EINA_UNUSED,
+           void **data_ret, int *size_ret, Ecore_X_Atom *type, int *tsize)
+{
+   Ecore_X_Atom *atoms = malloc(2 * sizeof(Ecore_X_Atom));
+
+   atoms[0] = ECORE_X_ATOM_UTF8_STRING;
+   atoms[1] = ecore_x_atom_get("TARGETS");
+   *data_ret = atoms;
+   *size_ret = 2;
+   *type = ECORE_X_ATOM_ATOM;
+   *tsize = 32;
+   return EINA_TRUE;
+}
+
+/* The X client takes the clipboard. It answers E's questions about it only
+ * when the test lets the main loop run. */
+static Ecore_X_Window
+_x_clipboard_take(void)
+{
+   Ecore_X_Window win = ecore_x_window_new(0, 0, 0, 10, 10);
+
+   ecore_x_selection_converter_add("TARGETS", _x_targets);
+   ecore_x_selection_clipboard_set(win, "from X", 7);
+   return win;
+}
+
+/* Which Wayland client has the focus decides who hears of the selection:
+ * the one gaining it is offered what E holds. Hand the focus from a to b,
+ * and back, until b is offered a clipboard that has type among its types,
+ * or, with no type, no clipboard. b has the focus on return. */
+static void
+_offer_wait(Cb_Peer *a, Cb_Peer *b, const char *type, const char *what)
+{
+   double deadline = _now() + TK_WAIT_SECONDS;
+
+   for (;;)
+     {
+        cb_focus(a, b);
+        if (type ? (b->offer && strstr(b->offer->types, type)) : !b->offer) return;
+        if (_now() > deadline) tk_fail(b->tk, "%s", what);
+        cb_focus(b, a);
+        ecore_main_loop_iterate();
+     }
+}
+
+static void
+_keep_owner(Tk *tk)
+{
+   static const char *const types[] = { MIME };
+   Cb_Peer a, b;
+   Cb_Source src;
+   Ecore_X_Window win;
+   int i;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_peer_new(&b, PROG, APP_WL2);
+   cb_focus(&b, &a);
+   cb_copy(&a, &src, types, 1, COPY_TEXT, strlen(COPY_TEXT), 0);
+
+   win = _x_clipboard_take();
+   ecore_x_sync();
+
+   /* Until E has the X client's types, the focus going to b offers it
+    * nothing. */
+   _offer_wait(&a, &b, X_TYPE, "the X client's clipboard never reached b");
+   cb_focus(&b, &a);
+   if (src.cancels != 1)
+     tk_fail(a.tk, "a's source was cancelled %d times when X took over", src.cancels);
+
+   /* a's source was cancelled when X took over. Destroying it is not a
+    * change of the clipboard. */
+   wl_data_source_destroy(src.source);
+   tk_settle(a.tk);
+   for (i = 0; i < 3; i++) ecore_main_loop_iterate();
+   cb_focus(&a, &b);
+   if (!b.offer)
+     tk_fail(b.tk, "a Wayland client destroying its old source cleared the X client's clipboard");
+   cb_focus(&b, &a);
+
+   /* The X client lets go: nothing is left to offer. */
+   ecore_x_window_free(win);
+   ecore_x_sync();
+   _offer_wait(&a, &b, NULL, "b is still offered the clipboard of an X client that left");
+   tk_disconnect(b.tk);
+   tk_disconnect(a.tk);
+}
+
+/* An X client that sets the clipboard twice in a row is asked twice what it
+ * offers, and E hears of the second answer with the first's source in place.
+ * The test lets E take in both questions before the X client answers. A
+ * guard: the clipboard is the Wayland client's after it copies, and E is
+ * still there. */
+static Ecore_X_Window
+_x_clipboard_take_twice(Cb_Peer *a)
+{
+   Ecore_X_Window win = _x_clipboard_take();
+   int i;
+
+   ecore_x_selection_clipboard_set(win, "from X again", 13);
+   ecore_x_sync();
+   for (i = 0; i < 3; i++) tk_settle(a->tk);
+   return win;
+}
+
+/* Answer the X client's questions until b is offered X's types, then a
+ * little longer for the second answer. */
+static void
+_x_answers_wait(Cb_Peer *a, Cb_Peer *b)
+{
+   int i;
+
+   _offer_wait(a, b, X_TYPE, "the X client's clipboard never reached b");
+   cb_focus(b, a);
+   for (i = 0; i < 20; i++)
+     {
+        ecore_main_loop_iterate();
+        tk_settle(a->tk);
+     }
+}
+
+static void
+_double_copy(Tk *tk, Eina_Bool leave)
+{
+   static const char *const types[] = { "text/x-copied" };
+   Cb_Peer a, b;
+   Cb_Source src;
+   Ecore_X_Window win;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_peer_new(&b, PROG, APP_WL2);
+   cb_focus(&b, &a);
+   win = _x_clipboard_take_twice(&a);
+   _x_answers_wait(&a, &b);
+
+   if (leave)
+     {
+        /* The X client lets go: nothing is left to offer. */
+        ecore_x_window_free(win);
+        ecore_x_sync();
+        _offer_wait(&a, &b, NULL, "b is still offered the clipboard of an X client that left");
+     }
+   else
+     {
+        /* A Wayland client copies over it. */
+        cb_copy(&a, &src, types, 1, COPY_TEXT, strlen(COPY_TEXT), 0);
+        cb_focus(&a, &b);
+        if ((!b.offer) || strcmp(b.offer->types, types[0]))
+          tk_fail(b.tk, "b is offered '%s', not what a copied", b.offer ? b.offer->types : "nothing");
+     }
+   tk_disconnect(b.tk);
+   tk_disconnect(a.tk);
+}
+
+/* A Wayland client copies while the X client's answer is still on its way:
+ * the copy is the newer clipboard, and the answer, which is about a
+ * clipboard that is not E's any more, must not take it back. */
+static void
+_copy_before_answer(Tk *tk)
+{
+   static const char *const types[] = { "text/x-copied" };
+   Cb_Peer a, b;
+   Cb_Source first, second;
+   Ecore_X_Window win;
+   int i;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_peer_new(&b, PROG, APP_WL2);
+   cb_focus(&b, &a);
+   cb_copy(&a, &first, types, 1, COPY_TEXT, strlen(COPY_TEXT), 0);
+
+   win = _x_clipboard_take();
+   ecore_x_sync();
+   cb_wait_int(&a, &first.cancels, 1, "E never took the clipboard for the X client");
+   cb_copy(&a, &second, types, 1, COPY_TEXT, strlen(COPY_TEXT), 0);
+
+   /* Now the X client answers. */
+   for (i = 0; i < 20; i++)
+     {
+        ecore_main_loop_iterate();
+        tk_settle(a.tk);
+     }
+   cb_focus(&a, &b);
+   if ((!b.offer) || strcmp(b.offer->types, types[0]))
+     tk_fail(b.tk, "b is offered '%s', not what a copied", b.offer ? b.offer->types : "nothing");
+   ecore_x_window_free(win);
+   tk_disconnect(b.tk);
+   tk_disconnect(a.tk);
+}
+
+/* An X client takes the clipboard while E is still reading what a Wayland
+ * client copied: E drops its copy, and the copy's reader goes with it.
+ * Before, the reader went on and, when the Wayland client ended its data,
+ * read the X client's source, failed, and dropped the X clipboard. */
+static void
+_take_while_saving(Tk *tk)
+{
+   static const char *const types[] = { MIME };
+   Cb_Peer a, b;
+   Cb_Source src;
+   Ecore_X_Window win;
+   int i;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_peer_new(&b, PROG, APP_WL2);
+   cb_focus(&b, &a);
+   cb_copy(&a, &src, types, 1, NULL, 0, 1);
+   cb_wait_int(&a, &src.sends, 1, "E never asked for the data to keep");
+
+   win = _x_clipboard_take();
+   ecore_x_sync();
+   _offer_wait(&a, &b, X_TYPE, "the X client's clipboard never reached b");
+   cb_focus(&b, &a);
+
+   close(src.held_fds[0]);
+   tk_settle(a.tk);
+   for (i = 0; i < 3; i++) ecore_main_loop_iterate();
+   cb_focus(&a, &b);
+   if (!b.offer)
+     tk_fail(b.tk, "the end of a Wayland client's data cleared the X client's clipboard");
+   ecore_x_window_free(win);
+   tk_disconnect(b.tk);
+   tk_disconnect(a.tk);
+}
+
+/* The reader of E's copy of a Wayland client's clipboard is held by a
+ * paste in flight when an X client takes the clipboard. The paste still
+ * gets the whole copy, and the Wayland client ending its data does not
+ * touch the X client's clipboard (the reader read it instead). */
+static void
+_paste_while_saving(Tk *tk)
+{
+   static const char *const types[] = { MIME };
+   Cb_Peer a, b;
+   Cb_Source src;
+   Ecore_X_Window win;
+   char *chunk = cb_pattern(4096), *got;
+   size_t written = 0, length, i;
+   int fd, j;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_peer_new(&b, PROG, APP_WL2);
+   cb_focus(&b, &a);
+   cb_copy(&a, &src, types, 1, NULL, 0, 1);
+   cb_wait_int(&a, &src.sends, 1, "E never asked for the data to keep");
+   fcntl(src.held_fds[0], F_SETFL, O_NONBLOCK);
+   while (written < 300000)
+     {
+        ssize_t n = write(src.held_fds[0], chunk, 4096);
+
+        if (n > 0) written += n;
+        else tk_sync(a.tk);
+     }
+   for (j = 0; j < 5; j++) tk_sync(a.tk);
+
+   /* The owner goes and E offers its copy, which it is still saving. */
+   wl_data_source_destroy(src.source);
+   tk_settle(a.tk);
+   cb_focus(&a, &b);
+   if ((!b.offer) || strcmp(b.offer->types, MIME))
+     tk_fail(b.tk, "b is offered '%s', not E's copy", b.offer ? b.offer->types : "nothing");
+   fd = cb_receive_start(&b, b.offer->offer, MIME);
+   tk_sync(b.tk);
+   cb_focus(&b, &a);
+
+   win = _x_clipboard_take();
+   ecore_x_sync();
+   _offer_wait(&a, &b, X_TYPE, "the X client's clipboard never reached b");
+
+   /* The owner ends its data. */
+   for (j = 0; j < 10; j++)
+     {
+        ssize_t n = write(src.held_fds[0], chunk, 4096);
+
+        if (n > 0) written += n;
+        tk_sync(a.tk);
+     }
+   close(src.held_fds[0]);
+   for (j = 0; j < 5; j++)
+     {
+        tk_sync(a.tk);
+        ecore_main_loop_iterate();
+     }
+   got = cb_receive_finish(&b, fd, &length);
+   if (length != written)
+     tk_fail(b.tk, "the paste got %zu bytes of %zu", length, written);
+   for (i = 0; i + 4096 <= length; i += 4096)
+     if (memcmp(got + i, chunk, 4096)) tk_fail(b.tk, "the paste is damaged at %zu", i);
+   free(got);
+
+   cb_focus(&b, &a);
+   _offer_wait(&a, &b, X_TYPE, "the X client's clipboard was dropped");
+   free(chunk);
+   ecore_x_window_free(win);
+   tk_disconnect(b.tk);
+   tk_disconnect(a.tk);
+}
+
+/* A Wayland client copies with the serial of a key it got before the X
+ * client copied: as ever, the serial only has to be newer than the one of
+ * the last Wayland copy. */
+static void
+_old_serial(Tk *tk)
+{
+   static const char *const types[] = { "text/x-late" };
+   Cb_Peer a, b;
+   Cb_Source first;
+   struct wl_data_source *late;
+   Ecore_X_Window win;
+   uint32_t serial;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_peer_new(&b, PROG, APP_WL2);
+   cb_focus(&b, &a);
+   cb_copy(&a, &first, types, 1, COPY_TEXT, strlen(COPY_TEXT), 0);
+   serial = cb_serial_fresh(&a);
+
+   win = _x_clipboard_take();
+   ecore_x_sync();
+   _offer_wait(&a, &b, X_TYPE, "the X client's clipboard never reached b");
+   cb_focus(&b, &a);
+
+   late = wl_data_device_manager_create_data_source(a.manager);
+   wl_data_source_offer(late, types[0]);
+   wl_data_device_set_selection(a.device, late, serial);
+   tk_sync(a.tk);
+   cb_focus(&a, &b);
+   if ((!b.offer) || strcmp(b.offer->types, types[0]))
+     tk_fail(b.tk, "b is offered '%s': the copy was refused", b.offer ? b.offer->types : "nothing");
+   ecore_x_window_free(win);
+   tk_disconnect(b.tk);
+   tk_disconnect(a.tk);
+}
+
+/* An X client copies while a Wayland client has the focus: the client is
+ * offered it there and then, without the focus changing, and can paste it. */
+static void
+_copy_while_focused(Tk *tk)
+{
+   Cb_Peer a, b;
+   Ecore_X_Window win;
+   char *got;
+   size_t length;
+   double deadline = _now() + TK_WAIT_SECONDS;
+   int fd;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_peer_new(&b, PROG, APP_WL2);
+   cb_focus(&a, &b);
+
+   win = _x_clipboard_take();
+   ecore_x_sync();
+   while ((!b.offer) || (!strstr(b.offer->types, X_TYPE)))
+     {
+        if (_now() > deadline) tk_fail(b.tk, "the focused client was never offered the X clipboard");
+        ecore_main_loop_iterate();
+        tk_sync(b.tk);
+     }
+
+   fd = cb_receive_start(&b, b.offer->offer, X_TYPE);
+   for (;;)
+     {
+        struct pollfd pfd = { fd, POLLIN, 0 };
+
+        if (_now() > deadline) tk_fail(b.tk, "the X client's data never came");
+        if (poll(&pfd, 1, 0) > 0) break;
+        ecore_main_loop_iterate();
+        tk_sync(b.tk);
+     }
+   got = cb_receive_finish(&b, fd, &length);
+   if (strcmp(got, "from X")) tk_fail(b.tk, "pasted '%s', not 'from X'", got);
+   free(got);
+   ecore_x_window_free(win);
+   tk_disconnect(b.tk);
+   tk_disconnect(a.tk);
+}
+
 static void
 _early_map(Tk *tk)
 {
@@ -312,7 +720,7 @@ main(int argc, char **argv)
 
    if (argc != 2)
      {
-        fprintf(stderr, "usage: %s close|restore|early-map|paste-saved\n", argv[0]);
+        fprintf(stderr, "usage: %s close|restore|early-map|paste-saved|keep-owner|double-copy|double-leave|copy-before-answer|take-while-saving|paste-while-saving|old-serial|copy-while-focused\n", argv[0]);
         return 2;
      }
 
@@ -330,6 +738,22 @@ main(int argc, char **argv)
      _restore(tk);
    else if (!strcmp(argv[1], "paste-saved"))
      _paste_saved(tk);
+   else if (!strcmp(argv[1], "keep-owner"))
+     _keep_owner(tk);
+   else if (!strcmp(argv[1], "take-while-saving"))
+     _take_while_saving(tk);
+   else if (!strcmp(argv[1], "paste-while-saving"))
+     _paste_while_saving(tk);
+   else if (!strcmp(argv[1], "old-serial"))
+     _old_serial(tk);
+   else if (!strcmp(argv[1], "copy-while-focused"))
+     _copy_while_focused(tk);
+   else if (!strcmp(argv[1], "double-copy"))
+     _double_copy(tk, EINA_FALSE);
+   else if (!strcmp(argv[1], "double-leave"))
+     _double_copy(tk, EINA_TRUE);
+   else if (!strcmp(argv[1], "copy-before-answer"))
+     _copy_before_answer(tk);
    else if (!strcmp(argv[1], "early-map"))
      _early_map(tk);
    else
