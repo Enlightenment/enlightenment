@@ -895,6 +895,9 @@ _e_comp_wl_clipboard_offer_load(void *data, Ecore_Fd_Handler *handler)
    p = (char *)offer->source->contents.data;
    len = write(fd, p + offer->offset, size - offer->offset);
    if (len > 0) offer->offset += len;
+   /* The pipe is full: wait for the reader to make room. */
+   else if ((len < 0) && ((errno == EAGAIN) || (errno == EINTR)))
+     return ECORE_CALLBACK_RENEW;
 
    if ((offer->offset == size) || (len <= 0))
      {
@@ -914,6 +917,8 @@ _e_comp_wl_clipboard_offer_create(E_Comp_Wl_Clipboard_Source *source, int fd)
 
    offer = E_NEW(E_Comp_Wl_Clipboard_Offer, 1);
 
+   /* A reader that is slow, or never reads, must not stall E. */
+   fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
    offer->offset = 0;
    offer->source = source;
    source->ref++;

@@ -114,6 +114,7 @@ wl_protocol_tests = [
   ['activation-expiry', 'test_activation.c',
    {'E_TEST_ACTIVATION_TOKEN_LIFETIME': '1'}],
   ['primary-selection', 'test_primary_selection.c'],
+  ['clipboard-saved', 'test_clipboard_saved.c'],
   ['idle-inhibit', 'test_idle_inhibit.c'],
   ['text-input', 'test_text_input.c'],
   ['input-method-keyboard', 'test_input_method_keyboard.c'],
