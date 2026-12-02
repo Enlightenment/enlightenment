@@ -137,6 +137,9 @@ wl_protocol_tests = [
   ['input-inject', 'test_input_inject.c'],
   ['frame-listener', 'test_frame_listener.c'],
   ['frame-listener-zones', 'test_frame_listener_zones.c'],
+  ['headless-fullscreen', 'test_headless_fullscreen.c'],
+  ['headless-saver', 'test_headless_saver.c',
+   {'ELM_TRANSITION_DURATION_FACTOR': '0.1'}],
 ]
 
 tk_src = files('e_wl_testkit.c')
