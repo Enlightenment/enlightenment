@@ -14,6 +14,10 @@
  *              Skipped when E manages the display before the test can map
  *              the window.
  *
+ *   paste-saved  A Wayland client copies and destroys its source. E keeps
+ *              the copy, which has no wl_data_source of its own, and an X
+ *              client pastes it.
+ *
  * Every scenario ends with the client closing, so each also checks that E
  * still finds the window from its X window id.
  *
@@ -23,9 +27,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <Ecore.h>
 #include <Ecore_X.h>
+#include <unistd.h>
 
-#include "e_wl_testkit.h"
+#include "e_wl_clipboardkit.h"
 
 #define PROG   "test-xwayland"
 #define APP_ID "E.test.xwayland"
@@ -187,6 +193,77 @@ _restore(Tk *tk)
      }
 }
 
+#define APP_WL "E.test.xwayland.wl"
+#define MIME "text/plain"
+#define COPY_TEXT "copied by a client"
+
+static char x_got[256];
+static int x_got_count;
+
+static Eina_Bool
+_x_selection_notify(void *d EINA_UNUSED, int t EINA_UNUSED, void *event)
+{
+   Ecore_X_Event_Selection_Notify *ev = event;
+   Ecore_X_Selection_Data *sd = ev->data;
+
+   x_got_count++;
+   if (sd && sd->data)
+     snprintf(x_got, sizeof(x_got), "%.*s", sd->length, (char *)sd->data);
+   return ECORE_CALLBACK_RENEW;
+}
+
+/* One pass for each side: E answers on the Wayland connection, the X client
+ * on its own. */
+static void
+_both_iterate(Tk *tk)
+{
+   tk_sync(tk);
+   ecore_main_loop_iterate();
+}
+
+static void
+_paste_saved(Tk *tk)
+{
+   static const char *const types[] = { MIME };
+   Cb_Peer a;
+   Cb_Source src;
+   Ecore_X_Window win;
+   double deadline;
+
+   _x_window_manager_wait(tk);
+   cb_peer_new(&a, PROG, APP_WL);
+   cb_copy(&a, &src, types, 1, COPY_TEXT, strlen(COPY_TEXT), 0);
+   /* The owner goes: E keeps what it had read from it. */
+   wl_data_source_destroy(src.source);
+   tk_settle(a.tk);
+
+   win = _x_window_show();
+   _x_window_wait_shown(tk);
+   tk_action(tk, tk_expect(tk, APP_ID)->id, "window_focus", NULL);
+   tk_wait_states(tk, APP_ID, CB_FOCUS, CB_FOCUS, "the X window has the focus");
+   tk_settle(tk);
+
+   /* E takes the X clipboard when the X window gets the focus. */
+   deadline = _now() + TK_WAIT_SECONDS;
+   while (!ecore_x_selection_owner_get(ECORE_X_ATOM_SELECTION_CLIPBOARD))
+     {
+        if (_now() > deadline) tk_fail(tk, "E never took the X clipboard");
+        _both_iterate(tk);
+     }
+   ecore_event_handler_add(ECORE_X_EVENT_SELECTION_NOTIFY, _x_selection_notify, NULL);
+   ecore_x_selection_clipboard_request(win, MIME);
+   ecore_x_sync();
+   deadline = _now() + TK_WAIT_SECONDS;
+   while (!x_got_count)
+     {
+        if (_now() > deadline) tk_fail(tk, "the X client got no answer: E is gone or stuck");
+        _both_iterate(tk);
+     }
+   if (strcmp(x_got, COPY_TEXT))
+     tk_fail(tk, "the X client pasted '%s', not '%s'", x_got, COPY_TEXT);
+   tk_disconnect(a.tk);
+}
+
 static void
 _early_map(Tk *tk)
 {
@@ -235,7 +312,7 @@ main(int argc, char **argv)
 
    if (argc != 2)
      {
-        fprintf(stderr, "usage: %s close|restore|early-map\n", argv[0]);
+        fprintf(stderr, "usage: %s close|restore|early-map|paste-saved\n", argv[0]);
         return 2;
      }
 
@@ -251,6 +328,8 @@ main(int argc, char **argv)
      _x_window_map_managed(tk);
    else if (!strcmp(argv[1], "restore"))
      _restore(tk);
+   else if (!strcmp(argv[1], "paste-saved"))
+     _paste_saved(tk);
    else if (!strcmp(argv[1], "early-map"))
      _early_map(tk);
    else
