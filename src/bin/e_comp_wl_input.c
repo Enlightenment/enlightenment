@@ -1069,9 +1069,107 @@ static int _inject_keys_queued = 0;
  * however often a remote peer repeats its press. */
 static Eina_List *_inject_held = NULL;
 
+/* The stamps of the injected events, kept in a ring of the last STAMPS_MAX
+ * events that carry one, so that nothing is allocated on the input path.
+ * An event is given a slot when it is posted, and the slot, as the data
+ * ecore keeps with the event, tells the free callback which one is the
+ * event's, whatever order ecore frees them in. A slot also holds the event it
+ * is for, so that an event whose slot was reused is told from the one that
+ * has it now. More than STAMPS_MAX events waiting to be dispatched, which
+ * takes a burst from one call, make the oldest forgotten: the stamp reported
+ * then catches up with a newer event. */
+#define STAMPS_MAX 1024
+
+typedef struct
+{
+   const void *event;
+   uint64_t stamp;
+   Eina_Bool done;
+} E_Comp_Wl_Input_Stamp;
+
+/* What E reports. */
+typedef struct
+{
+   uint64_t processed;
+} E_Comp_Wl_Input_Stamps;
+
+static E_Comp_Wl_Input_Stamp _stamps[STAMPS_MAX];
+/* The number of the next event to be recorded, and the number below which
+ * every event is dispatched or forgotten. The slot of the event numbered n is
+ * n % STAMPS_MAX. */
+static uint64_t _stamps_next = 0;
+static uint64_t _stamps_prefix = 0;
+static E_Comp_Wl_Input_Stamps _stamps_live;
+
+static void _e_comp_wl_input_frame_callbacks_ensure(void);
+
+/* The values E reports from a frame listener: those of the canvas when the
+ * render began, since what happens while it renders is not in the frame. A
+ * render in the background is not started before the previous one is
+ * finished, so a begin is followed by its end. */
+static E_Comp_Wl_Input_Stamps _stamps_render;
+static E_Comp_Wl_Input_Stamps _stamps_frame;
+static Eina_Bool _stamps_in_frame = EINA_FALSE;
+static Eina_Bool _stamps_callbacks = EINA_FALSE;
+
+/* An event is done once ecore frees it, whether it was dispatched or dropped
+ * by a filter, and not necessarily in the order they were posted. What is
+ * reported is the stamp of the last of the events that are all done. */
+static void
+_e_comp_wl_input_stamp_done(E_Comp_Wl_Input_Stamp *slot, const void *ev)
+{
+   if (slot->event != ev) return;
+   slot->event = NULL;
+   slot->done = EINA_TRUE;
+   while ((_stamps_prefix < _stamps_next) &&
+          _stamps[_stamps_prefix % STAMPS_MAX].done)
+     {
+        _stamps_live.processed = _stamps[_stamps_prefix % STAMPS_MAX].stamp;
+        _stamps_prefix++;
+     }
+}
+
+/* Called once a posted event is dispatched, which is after every handler
+ * has run: E's own, then ecore_input_evas, which hands the event to evas and
+ * so to the client. The data is the one given to
+ * _e_comp_wl_input_inject_post(): the slot of the event, or NULL. */
+static void
+_e_comp_wl_input_inject_free(void *data, void *ev)
+{
+   if (data) _e_comp_wl_input_stamp_done(data, ev);
+   free(ev);
+}
+
+/* Post an event from the injectors, remembering its stamp if it has one. A
+ * stamp of 0 is none, and is not remembered. free_cb is called with the
+ * event once it has been dispatched, or if it could not be posted, and has
+ * to end with _e_comp_wl_input_inject_free(). Nothing is written to the
+ * ring unless the event is posted. */
+static void
+_e_comp_wl_input_inject_post(int type, void *ev, Ecore_End_Cb free_cb,
+                             unsigned int timestamp EINA_UNUSED, uint64_t stamp)
+{
+   E_Comp_Wl_Input_Stamp *slot = &_stamps[_stamps_next % STAMPS_MAX];
+
+   _e_comp_wl_input_frame_callbacks_ensure();
+   if (!ecore_event_add(type, ev, free_cb, stamp ? slot : NULL))
+     {
+        free_cb(NULL, ev);
+        return;
+     }
+   if (!stamp) return;
+
+   if ((_stamps_next - _stamps_prefix) >= STAMPS_MAX)
+     _stamps_prefix = _stamps_next - STAMPS_MAX + 1;
+   slot->event = ev;
+   slot->stamp = stamp;
+   slot->done = EINA_FALSE;
+   _stamps_next++;
+}
+
 static void
 _e_comp_wl_input_inject_mouse_post(int type, int device, int button,
-                                   int x, int y, unsigned int timestamp)
+                                   int x, int y, unsigned int timestamp, uint64_t stamp)
 {
    Ecore_Event_Mouse_Button *ev;
 
@@ -1094,19 +1192,19 @@ _e_comp_wl_input_inject_mouse_post(int type, int device, int button,
    ev->multi.radius_y = 1;
    ev->multi.pressure = 1.0;
 
-   ecore_event_add(type, ev, NULL, NULL);
+   _e_comp_wl_input_inject_post(type, ev, _e_comp_wl_input_inject_free, timestamp, stamp);
 }
 
 /* Called once the event has been dispatched, whatever became of it. */
 static void
-_e_comp_wl_input_inject_motion_free(void *data EINA_UNUSED, void *ev)
+_e_comp_wl_input_inject_motion_free(void *data, void *ev)
 {
    _inject_motions_queued--;
-   free(ev);
+   _e_comp_wl_input_inject_free(data, ev);
 }
 
 static void
-_e_comp_wl_input_inject_move_post(int device, int x, int y, unsigned int timestamp)
+_e_comp_wl_input_inject_move_post(int device, int x, int y, unsigned int timestamp, uint64_t stamp)
 {
    Ecore_Event_Mouse_Move *ev;
 
@@ -1130,12 +1228,13 @@ _e_comp_wl_input_inject_move_post(int device, int x, int y, unsigned int timesta
 
    if (device)
      {
-        ecore_event_add(ECORE_EVENT_MOUSE_MOVE, ev, NULL, NULL);
+        _e_comp_wl_input_inject_post(ECORE_EVENT_MOUSE_MOVE, ev,
+                                     _e_comp_wl_input_inject_free, timestamp, stamp);
         return;
      }
    _inject_motions_queued++;
-   ecore_event_add(ECORE_EVENT_MOUSE_MOVE, ev,
-                   _e_comp_wl_input_inject_motion_free, NULL);
+   _e_comp_wl_input_inject_post(ECORE_EVENT_MOUSE_MOVE, ev,
+                                _e_comp_wl_input_inject_motion_free, timestamp, stamp);
 }
 
 static Eina_Bool
@@ -1152,6 +1251,50 @@ _e_comp_wl_input_inject_cb_mouse_move(void *data EINA_UNUSED, int type EINA_UNUS
    return ECORE_CALLBACK_PASS_ON;
 }
 
+/* The canvas takes what it draws from its objects as they are when the
+ * render begins, and may deliver the end of a render only after the main
+ * loop has run again. Whatever E does in between is for the next frame,
+ * which is why what a frame listener reads is taken here and not when it is
+ * called. The two callbacks for the end of the render are the first and the
+ * last of the canvas, so every listener is called between them. */
+static void
+_e_comp_wl_input_cb_render_pre(void *data EINA_UNUSED, Evas *e EINA_UNUSED, void *event_info EINA_UNUSED)
+{
+   _stamps_render = _stamps_live;
+}
+
+static void
+_e_comp_wl_input_cb_render_post_begin(void *data EINA_UNUSED, Evas *e EINA_UNUSED, void *event_info EINA_UNUSED)
+{
+   _stamps_frame = _stamps_render;
+   _stamps_in_frame = EINA_TRUE;
+}
+
+static void
+_e_comp_wl_input_cb_render_post_end(void *data EINA_UNUSED, Evas *e EINA_UNUSED, void *event_info EINA_UNUSED)
+{
+   _stamps_in_frame = EINA_FALSE;
+}
+
+/* The canvas does not exist yet when the input is initialized, so the
+ * callbacks are added when the first input is injected, which comes before
+ * any acknowledgement and any render they are to cover. */
+static void
+_e_comp_wl_input_frame_callbacks_ensure(void)
+{
+   if (_stamps_callbacks || (!e_comp) || (!e_comp->evas)) return;
+   _stamps_callbacks = EINA_TRUE;
+   evas_event_callback_priority_add(e_comp->evas, EVAS_CALLBACK_RENDER_PRE,
+                                    EVAS_CALLBACK_PRIORITY_BEFORE,
+                                    _e_comp_wl_input_cb_render_pre, NULL);
+   evas_event_callback_priority_add(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                    EVAS_CALLBACK_PRIORITY_BEFORE,
+                                    _e_comp_wl_input_cb_render_post_begin, NULL);
+   evas_event_callback_priority_add(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                    EVAS_CALLBACK_PRIORITY_AFTER,
+                                    _e_comp_wl_input_cb_render_post_end, NULL);
+}
+
 static void
 _e_comp_wl_input_inject_init(void)
 {
@@ -1159,6 +1302,7 @@ _e_comp_wl_input_inject_init(void)
     * swallowed: this one must still see it to know where the pointer is. */
    E_LIST_HANDLER_APPEND_PRE(_inject_handlers, ECORE_EVENT_MOUSE_MOVE,
                              _e_comp_wl_input_inject_cb_mouse_move, NULL);
+
 }
 
 static void
@@ -1168,8 +1312,32 @@ _e_comp_wl_input_inject_shutdown(void)
    E_FREE_LIST(_inject_touches, free);
    _inject_held = eina_list_free(_inject_held);
    _dispatched_seen = EINA_FALSE;
+   _stamps_next = _stamps_prefix = 0;
+   memset(&_stamps_live, 0, sizeof(_stamps_live));
+   memset(&_stamps_render, 0, sizeof(_stamps_render));
+   memset(&_stamps_frame, 0, sizeof(_stamps_frame));
+   _stamps_in_frame = EINA_FALSE;
+   if (_stamps_callbacks && e_comp && e_comp->evas)
+     {
+        evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_PRE,
+                                     _e_comp_wl_input_cb_render_pre, NULL);
+        evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                     _e_comp_wl_input_cb_render_post_begin, NULL);
+        evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                     _e_comp_wl_input_cb_render_post_end, NULL);
+     }
+   _stamps_callbacks = EINA_FALSE;
    E_FREE_FUNC(_inject_state, xkb_state_unref);
    E_FREE_FUNC(_inject_keymap, xkb_keymap_unref);
+}
+
+E_API Eina_Bool
+e_comp_wl_input_stamps_get(uint64_t *processed)
+{
+   const E_Comp_Wl_Input_Stamps *stamps = _stamps_in_frame ? &_stamps_frame : &_stamps_live;
+
+   if (processed) *processed = stamps->processed;
+   return !!e_comp_wl;
 }
 
 /* ecore_event_add queues, so until a posted motion has been dispatched evas
@@ -1196,15 +1364,16 @@ e_comp_wl_input_pointer_xy_get(int *x, int *y)
 }
 
 E_API void
-e_comp_wl_input_inject_pointer_motion(int x, int y, unsigned int timestamp)
+e_comp_wl_input_inject_pointer_motion(int x, int y, unsigned int timestamp, uint64_t stamp)
 {
    _inject_x = x;
    _inject_y = y;
-   _e_comp_wl_input_inject_move_post(0, x, y, timestamp);
+   _e_comp_wl_input_inject_move_post(0, x, y, timestamp, stamp);
 }
 
 E_API void
-e_comp_wl_input_inject_pointer_button(unsigned int button, Eina_Bool pressed, unsigned int timestamp)
+e_comp_wl_input_inject_pointer_button(unsigned int button, Eina_Bool pressed, unsigned int timestamp,
+                                      uint64_t stamp)
 {
    int b, x, y;
 
@@ -1220,11 +1389,12 @@ e_comp_wl_input_inject_pointer_button(unsigned int button, Eina_Bool pressed, un
 
    e_comp_wl_input_pointer_xy_get(&x, &y);
    _e_comp_wl_input_inject_mouse_post(pressed ? ECORE_EVENT_MOUSE_BUTTON_DOWN
-                              : ECORE_EVENT_MOUSE_BUTTON_UP, 0, b, x, y, timestamp);
+                              : ECORE_EVENT_MOUSE_BUTTON_UP, 0, b, x, y, timestamp, stamp);
 }
 
 E_API void
-e_comp_wl_input_inject_pointer_axis(Eina_Bool horizontal, int steps, unsigned int timestamp)
+e_comp_wl_input_inject_pointer_axis(Eina_Bool horizontal, int steps, unsigned int timestamp,
+                                    uint64_t stamp)
 {
    Ecore_Event_Mouse_Wheel *ev;
    int x, y;
@@ -1243,7 +1413,8 @@ e_comp_wl_input_inject_pointer_axis(Eina_Bool horizontal, int steps, unsigned in
    ev->x = ev->root.x = x;
    ev->y = ev->root.y = y;
 
-   ecore_event_add(ECORE_EVENT_MOUSE_WHEEL, ev, NULL, NULL);
+   _e_comp_wl_input_inject_post(ECORE_EVENT_MOUSE_WHEEL, ev, _e_comp_wl_input_inject_free,
+                                timestamp, stamp);
 }
 
 static E_Comp_Wl_Input_Touch *
@@ -1264,7 +1435,7 @@ _e_comp_wl_input_inject_touch_find(int id)
  * 0 is the pointer, which is why a touch id has to be positive. */
 E_API void
 e_comp_wl_input_inject_touch(int id, int x, int y, E_Comp_Wl_Touch_Phase phase,
-                             unsigned int timestamp)
+                             unsigned int timestamp, uint64_t stamp)
 {
    E_Comp_Wl_Input_Touch *t;
 
@@ -1283,21 +1454,22 @@ e_comp_wl_input_inject_touch(int id, int x, int y, E_Comp_Wl_Touch_Phase phase,
           }
         t->x = x;
         t->y = y;
-        _e_comp_wl_input_inject_mouse_post(ECORE_EVENT_MOUSE_BUTTON_DOWN, id, 1, x, y, timestamp);
+        _e_comp_wl_input_inject_mouse_post(ECORE_EVENT_MOUSE_BUTTON_DOWN, id, 1, x, y, timestamp,
+                                           stamp);
         break;
 
       case E_COMP_WL_TOUCH_MOVE:
         if (!t) return;
         t->x = x;
         t->y = y;
-        _e_comp_wl_input_inject_move_post(id, x, y, timestamp);
+        _e_comp_wl_input_inject_move_post(id, x, y, timestamp, stamp);
         break;
 
       case E_COMP_WL_TOUCH_UP:
         if (!t) return;
         _inject_touches = eina_list_remove(_inject_touches, t);
         _e_comp_wl_input_inject_mouse_post(ECORE_EVENT_MOUSE_BUTTON_UP, id, 1, t->x, t->y,
-                                           timestamp);
+                                           timestamp, stamp);
         free(t);
         break;
      }
@@ -1360,14 +1532,15 @@ _e_comp_wl_input_inject_keysym_name_get(xkb_keysym_t sym, xkb_keycode_t code, ch
 
 /* Called once the event has been dispatched, whatever became of it. */
 static void
-_e_comp_wl_input_inject_key_free(void *data EINA_UNUSED, void *ev)
+_e_comp_wl_input_inject_key_free(void *data, void *ev)
 {
    _inject_keys_queued--;
-   free(ev);
+   _e_comp_wl_input_inject_free(data, ev);
 }
 
 E_API void
-e_comp_wl_input_inject_key(unsigned int keycode, Eina_Bool pressed, unsigned int timestamp)
+e_comp_wl_input_inject_key(unsigned int keycode, Eina_Bool pressed, unsigned int timestamp,
+                           uint64_t stamp)
 {
    Ecore_Event_Key *ev;
    Eina_List *held;
@@ -1452,6 +1625,6 @@ e_comp_wl_input_inject_key(unsigned int keycode, Eina_Bool pressed, unsigned int
    ev->modifiers = modifiers;
    ev->keycode = code;
    _inject_keys_queued++;
-   ecore_event_add(pressed ? ECORE_EVENT_KEY_DOWN : ECORE_EVENT_KEY_UP, ev,
-                   _e_comp_wl_input_inject_key_free, NULL);
+   _e_comp_wl_input_inject_post(pressed ? ECORE_EVENT_KEY_DOWN : ECORE_EVENT_KEY_UP, ev,
+                                _e_comp_wl_input_inject_key_free, timestamp, stamp);
 }

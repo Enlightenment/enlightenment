@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="17">
+  <interface name="wl_test" version="18">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -555,6 +555,102 @@
       <arg name="checksum" type="uint" summary="32 bits FNV-1a of the bytes read"/>
       <arg name="text" type="string"
            summary="the bytes read when there are at most 1024 of them, else empty"/>
+    </event>
+
+    <enum name="inject_kind" since="18">
+      <entry name="pointer_motion" value="0" summary="a and b are the position"/>
+      <entry name="pointer_button" value="1" summary="a is the button, b is 1 to press"/>
+      <entry name="pointer_axis" value="2" summary="a is 1 for horizontal, b is the steps"/>
+      <entry name="key" value="3" summary="a is the key code, b is 1 to press"/>
+      <entry name="touch_down" value="4" summary="a is the id, b and c the position"/>
+      <entry name="touch_move" value="5" summary="a is the id, b and c the position"/>
+      <entry name="touch_up" value="6" summary="a is the id"/>
+    </enum>
+
+    <request name="input_inject" since="18">
+      <description summary="inject input with a timestamp and a stamp">
+        Calls the e_comp_wl_input_inject_*() function of the kind, with the
+        timestamp and the stamp given instead of E's clock and none. The
+        stamp is 64 bits, sent as two halves.
+      </description>
+      <arg name="kind" type="uint" enum="inject_kind"/>
+      <arg name="a" type="int"/>
+      <arg name="b" type="int"/>
+      <arg name="c" type="int"/>
+      <arg name="time" type="uint" summary="milliseconds, as the clients are sent it"/>
+      <arg name="stamp_hi" type="uint"/>
+      <arg name="stamp_lo" type="uint"/>
+    </request>
+
+    <request name="get_stamps" since="18">
+      <description summary="ask what e_comp_wl_input_stamps_get() says now">
+        Answers with a stamps event, with the values now. A frame listener
+        reads those of the render it is told about, see frame_stamps_watch.
+      </description>
+    </request>
+
+    <event name="stamps" since="18">
+      <arg name="ok" type="uint" summary="what e_comp_wl_input_stamps_get() returned"/>
+      <arg name="processed_hi" type="uint"/>
+      <arg name="processed_lo" type="uint"/>
+    </event>
+
+    <request name="frame_stamps_watch" since="18">
+      <description summary="have a frame listener report the stamps it sees">
+        From then on the callback of the listener made by frame_listen with
+        this id calls e_comp_wl_input_stamps_get() and sends what it got in
+        a frame_stamps event, along with the pixel it reads through the
+        frame, for every zone it is called for. Does nothing for a number
+        that is not a listener.
+      </description>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <event name="frame_stamps" since="18">
+      <arg name="id" type="uint"/>
+      <arg name="zone" type="uint"/>
+      <arg name="frames" type="uint" summary="frames of this zone the listener was told of, this one included"/>
+      <arg name="processed_hi" type="uint"/>
+      <arg name="processed_lo" type="uint"/>
+      <arg name="argb" type="uint"
+           summary="the pixel asked for in frame_listen, read through this frame, as in frames"/>
+    </event>
+
+    <request name="input_burst" since="18">
+      <description summary="inject many pointer motions in one call">
+        Calls e_comp_wl_input_inject_pointer_motion() count times before E
+        dispatches any of them, which requests sent over the socket cannot
+        do: E reads a few thousand bytes of them between two iterations of
+        its main loop. The motion i is at the position x, y, has the time
+        time + i * step milliseconds and the stamp stamp + i.
+      </description>
+      <arg name="count" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="time" type="uint"/>
+      <arg name="step" type="uint" summary="milliseconds between two motions, may be 0"/>
+      <arg name="stamp_hi" type="uint"/>
+      <arg name="stamp_lo" type="uint"/>
+    </request>
+
+    <request name="event_trap" since="18">
+      <description summary="have an ecore event filter reject an injected motion">
+        Installs an ecore event filter that rejects the pointer motion whose
+        time is reject_time, so that it is dropped from the queue without
+        being dispatched. It also
+        installs a handler that, when the motion whose time is probe_time is
+        dispatched, answers with a trap_stamps event holding what
+        e_comp_wl_input_stamps_get() says at that moment, before the event is
+        freed. A new trap replaces an older one, and it goes with the
+        connection.
+      </description>
+      <arg name="reject_time" type="uint"/>
+      <arg name="probe_time" type="uint"/>
+    </request>
+
+    <event name="trap_stamps" since="18">
+      <arg name="processed_hi" type="uint"/>
+      <arg name="processed_lo" type="uint"/>
     </event>
   </interface>
 </protocol>

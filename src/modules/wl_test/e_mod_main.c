@@ -56,6 +56,7 @@ typedef struct _Wl_Test_Frame_Listener
    unsigned int remove_id;
    int x, y;
    E_Comp_Canvas_Frame_Listener *listener; /* NULL once deleted from a callback */
+   Eina_Bool stamps_watch;
    Wl_Test_Frame_Zone zones[FRAME_ZONES_MAX];
 } Wl_Test_Frame_Listener;
 
@@ -460,7 +461,7 @@ _input_timestamp(void)
 static void
 _wl_test_cb_pointer_warp(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, int32_t x, int32_t y)
 {
-   e_comp_wl_input_inject_pointer_motion(x, y, _input_timestamp());
+   e_comp_wl_input_inject_pointer_motion(x, y, _input_timestamp(), 0);
 }
 
 static void
@@ -469,19 +470,19 @@ _wl_test_cb_pointer_move(struct wl_client *client EINA_UNUSED, struct wl_resourc
    int px, py;
 
    e_comp_wl_input_pointer_xy_get(&px, &py);
-   e_comp_wl_input_inject_pointer_motion(px + dx, py + dy, _input_timestamp());
+   e_comp_wl_input_inject_pointer_motion(px + dx, py + dy, _input_timestamp(), 0);
 }
 
 static void
 _wl_test_cb_pointer_button(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t button, uint32_t pressed)
 {
-   e_comp_wl_input_inject_pointer_button(button, !!pressed, _input_timestamp());
+   e_comp_wl_input_inject_pointer_button(button, !!pressed, _input_timestamp(), 0);
 }
 
 static void
 _wl_test_cb_pointer_axis(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t direction, int32_t steps)
 {
-   e_comp_wl_input_inject_pointer_axis(!!direction, steps, _input_timestamp());
+   e_comp_wl_input_inject_pointer_axis(!!direction, steps, _input_timestamp(), 0);
 }
 
 /* The device number of a touch point is the wl_touch id E sends, and 0 is
@@ -499,21 +500,21 @@ static void
 _wl_test_cb_touch_down(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id, int32_t x, int32_t y)
 {
    if (!_wl_test_touch_id_check(resource, id)) return;
-   e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_DOWN, _input_timestamp());
+   e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_DOWN, _input_timestamp(), 0);
 }
 
 static void
 _wl_test_cb_touch_move(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id, int32_t x, int32_t y)
 {
    if (!_wl_test_touch_id_check(resource, id)) return;
-   e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_MOVE, _input_timestamp());
+   e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_MOVE, _input_timestamp(), 0);
 }
 
 static void
 _wl_test_cb_touch_up(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id)
 {
    if (!_wl_test_touch_id_check(resource, id)) return;
-   e_comp_wl_input_inject_touch(id, 0, 0, E_COMP_WL_TOUCH_UP, _input_timestamp());
+   e_comp_wl_input_inject_touch(id, 0, 0, E_COMP_WL_TOUCH_UP, _input_timestamp(), 0);
 }
 
 /* E's own generator, the one behind the keyboard_send action: it maps the
@@ -605,7 +606,7 @@ _wl_test_cb_virtual_output_set(struct wl_client *client EINA_UNUSED, struct wl_r
 static void
 _wl_test_cb_key_code(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t keycode, uint32_t pressed)
 {
-   e_comp_wl_input_inject_key(keycode, !!pressed, _input_timestamp());
+   e_comp_wl_input_inject_key(keycode, !!pressed, _input_timestamp(), 0);
 }
 
 static Wl_Test_Frame_Listener *
@@ -656,6 +657,16 @@ _wl_test_cb_frame(void *data, const E_Comp_Canvas_Frame *frame)
        (fl->x < fz->pixels_w) && (fl->y < fz->pixels_h))
      fz->argb = *(const unsigned int *)((const unsigned char *)pixels +
                                         (fl->y * fz->pixels_stride) + (fl->x * 4));
+
+   if (fl->stamps_watch)
+     {
+        uint64_t processed;
+
+        e_comp_wl_input_stamps_get(&processed);
+        wl_test_send_frame_stamps(fl->resource, fl->id, zone->num, fz->count,
+                                  processed >> 32, processed & 0xffffffff,
+                                  fz->argb);
+     }
 
    if (!fl->remove_id) return;
    other = _wl_test_frame_listener_find(fl->resource, fl->remove_id);
@@ -1100,6 +1111,121 @@ _wl_test_selection_free(Wl_Test_Selection *sel)
    free(sel);
 }
 
+static void
+_wl_test_cb_input_inject(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t kind, int32_t a, int32_t b, int32_t c, uint32_t time, uint32_t stamp_hi, uint32_t stamp_lo)
+{
+   uint64_t stamp = ((uint64_t)stamp_hi << 32) | stamp_lo;
+
+   switch (kind)
+     {
+      case WL_TEST_INJECT_KIND_POINTER_MOTION:
+        e_comp_wl_input_inject_pointer_motion(a, b, time, stamp);
+        break;
+      case WL_TEST_INJECT_KIND_POINTER_BUTTON:
+        e_comp_wl_input_inject_pointer_button(a, !!b, time, stamp);
+        break;
+      case WL_TEST_INJECT_KIND_POINTER_AXIS:
+        e_comp_wl_input_inject_pointer_axis(!!a, b, time, stamp);
+        break;
+      case WL_TEST_INJECT_KIND_KEY:
+        e_comp_wl_input_inject_key(a, !!b, time, stamp);
+        break;
+      case WL_TEST_INJECT_KIND_TOUCH_DOWN:
+        if (!_wl_test_touch_id_check(resource, a)) return;
+        e_comp_wl_input_inject_touch(a, b, c, E_COMP_WL_TOUCH_DOWN, time, stamp);
+        break;
+      case WL_TEST_INJECT_KIND_TOUCH_MOVE:
+        if (!_wl_test_touch_id_check(resource, a)) return;
+        e_comp_wl_input_inject_touch(a, b, c, E_COMP_WL_TOUCH_MOVE, time, stamp);
+        break;
+      case WL_TEST_INJECT_KIND_TOUCH_UP:
+        if (!_wl_test_touch_id_check(resource, a)) return;
+        e_comp_wl_input_inject_touch(a, 0, 0, E_COMP_WL_TOUCH_UP, time, stamp);
+        break;
+      default:
+        wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_METHOD,
+                               "input kind %u is not an inject_kind", kind);
+     }
+}
+
+static void
+_wl_test_cb_get_stamps(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   uint64_t processed;
+   Eina_Bool ok = e_comp_wl_input_stamps_get(&processed);
+
+   wl_test_send_stamps(resource, ok, processed >> 32, processed & 0xffffffff);
+}
+
+static void
+_wl_test_cb_frame_stamps_watch(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id)
+{
+   Wl_Test_Frame_Listener *fl = _wl_test_frame_listener_find(resource, id);
+
+   if (fl) fl->stamps_watch = EINA_TRUE;
+}
+
+static void
+_wl_test_cb_input_burst(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t count, int32_t x, int32_t y, uint32_t time, uint32_t step, uint32_t stamp_hi, uint32_t stamp_lo)
+{
+   uint64_t stamp = ((uint64_t)stamp_hi << 32) | stamp_lo;
+   uint32_t i;
+
+   for (i = 0; i < count; i++)
+     e_comp_wl_input_inject_pointer_motion(x, y, time + (i * step), stamp + i);
+}
+
+/* The trap of event_trap: the times it acts on, and what it installed. */
+static struct
+{
+   struct wl_resource *resource;
+   unsigned int reject_time, probe_time;
+   Ecore_Event_Filter *filter;
+   Ecore_Event_Handler *handler;
+} _trap;
+
+static void
+_wl_test_trap_clear(void)
+{
+   if (_trap.filter) ecore_event_filter_del(_trap.filter);
+   if (_trap.handler) ecore_event_handler_del(_trap.handler);
+   memset(&_trap, 0, sizeof(_trap));
+}
+
+static Eina_Bool
+_wl_test_trap_cb_filter(void *data EINA_UNUSED, void *loop_data EINA_UNUSED, int type, void *event)
+{
+   Ecore_Event_Mouse_Move *ev = event;
+
+   if (type != ECORE_EVENT_MOUSE_MOVE) return EINA_TRUE;
+   return ev->timestamp != _trap.reject_time;
+}
+
+static Eina_Bool
+_wl_test_trap_cb_move(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
+{
+   Ecore_Event_Mouse_Move *ev = event;
+   struct wl_resource *resource = _trap.resource;
+   uint64_t processed;
+
+   if (ev->timestamp != _trap.probe_time) return ECORE_CALLBACK_PASS_ON;
+   e_comp_wl_input_stamps_get(&processed);
+   wl_test_send_trap_stamps(resource, processed >> 32, processed & 0xffffffff);
+   return ECORE_CALLBACK_PASS_ON;
+}
+
+static void
+_wl_test_cb_event_trap(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t reject_time, uint32_t probe_time)
+{
+   _wl_test_trap_clear();
+   _trap.resource = resource;
+   _trap.reject_time = reject_time;
+   _trap.probe_time = probe_time;
+   _trap.filter = ecore_event_filter_add(NULL, _wl_test_trap_cb_filter, NULL, NULL);
+   _trap.handler = ecore_event_handler_prepend(ECORE_EVENT_MOUSE_MOVE,
+                                               _wl_test_trap_cb_move, NULL);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1137,6 +1263,11 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_selection_withdraw,
    _wl_test_cb_selection_watch,
    _wl_test_cb_selection_read,
+   _wl_test_cb_input_inject,
+   _wl_test_cb_get_stamps,
+   _wl_test_cb_frame_stamps_watch,
+   _wl_test_cb_input_burst,
+   _wl_test_cb_event_trap,
 };
 
 static void
@@ -1149,6 +1280,7 @@ _wl_test_cb_unbind(struct wl_resource *resource)
 
    if (preview) evas_object_del(preview);
    if (sel) _wl_test_selection_free(sel);
+   if (_trap.resource == resource) _wl_test_trap_clear();
    _pending_syncs = eina_list_remove(_pending_syncs, resource);
    EINA_LIST_FOREACH_SAFE(_frame_listeners, l, ll, fl)
      if (fl->resource == resource) _wl_test_frame_listener_free(fl);
@@ -1179,7 +1311,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 17,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 18,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

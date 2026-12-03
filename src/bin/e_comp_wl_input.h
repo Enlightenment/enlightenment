@@ -49,22 +49,36 @@ typedef enum
  * constraints, relative motion, popup dismissal and the idle timer. A
  * motion, a button or a key is not acted on before the call returns, but
  * on the next main loop iteration. The timestamp of each is in milliseconds,
- * from the caller. */
+ * from the caller.
+ *
+ * Each also takes a stamp, an opaque number of the caller's, 0 being none,
+ * that e_comp_wl_input_stamps_get() reports once E has dealt with the event,
+ * so that a remote peer can measure how long its input took to show on its
+ * own clock.
+ *
+ * The last 1024 events with a stamp are remembered, in a ring that costs
+ * no allocation on the input path. When more than that wait to be
+ * dispatched, which one call can cause by posting a burst, the oldest are
+ * forgotten: the stamp reported then catches up with a newer event. An
+ * event without a stamp is not remembered, and neither is one that E
+ * drops, as each injector below says: its stamp is never reported, though
+ * that of a later event is. */
 
 /** The pointer position in canvas coordinates, with a posted motion counted. */
 E_API void e_comp_wl_input_pointer_xy_get(int *x, int *y);
 
 /** Move the pointer to a position in canvas coordinates. */
 E_API void e_comp_wl_input_inject_pointer_motion(int x, int y,
-                                                 unsigned int timestamp);
+                                                 unsigned int timestamp, uint64_t stamp);
 
 /** Press or release a pointer button, BTN_* of linux/input.h, where the
  * pointer is, a motion posted just before included. */
 E_API void e_comp_wl_input_inject_pointer_button(unsigned int button, Eina_Bool pressed,
-                                                 unsigned int timestamp);
+                                                 unsigned int timestamp, uint64_t stamp);
 
 /** Turn a wheel by steps, a click for each, negative for up or left. */
-E_API void e_comp_wl_input_inject_pointer_axis(Eina_Bool horizontal, int steps, unsigned int timestamp);
+E_API void e_comp_wl_input_inject_pointer_axis(Eina_Bool horizontal, int steps, unsigned int timestamp,
+                                               uint64_t stamp);
 
 /** Press or release a key by its evdev code, KEY_* of linux/input.h,
  * read through E's current keymap. It is dealt with as a key of a keyboard
@@ -75,14 +89,35 @@ E_API void e_comp_wl_input_inject_pointer_axis(Eina_Bool horizontal, int steps, 
  * E keeps a key down until it is released, as it does for a device. The
  * caller must release every key it pressed, for instance when the remote
  * peer that sent the presses goes away. */
-E_API void e_comp_wl_input_inject_key(unsigned int keycode, Eina_Bool pressed, unsigned int timestamp);
+E_API void e_comp_wl_input_inject_key(unsigned int keycode, Eina_Bool pressed, unsigned int timestamp,
+                                      uint64_t stamp);
 
 /** Put a touch point down, move it or lift it. The id is positive, as 0 is
  * the pointer, and is kept while the point is down. A move or a lift of an
  * id that is not down is ignored, and a lift ignores x and y: the point
  * lifts where it last was. */
 E_API void e_comp_wl_input_inject_touch(int id, int x, int y, E_Comp_Wl_Touch_Phase phase,
-                                        unsigned int timestamp);
+                                        unsigned int timestamp, uint64_t stamp);
+
+/** The stamp of the latest injected input E has processed, to be called from
+ * a frame listener, see e_comp_canvas_frame_listener_add(): the value is
+ * then the one of the render the listener is told about. A stamp of 0 is
+ * none yet, and processed may be NULL. Returns EINA_FALSE if E is not a Wayland
+ * compositor. Called from anywhere else it gives the value now.
+ *
+ * An event is processed once its ecore event has been dispatched: every
+ * handler of E has run, bindings and grabs included, and what the client is
+ * sent has been queued for it. What E draws in answer, the cursor moving, is
+ * in the render that follows, or one later if E defers it. An event that an
+ * ecore filter rejects is counted as processed too, as ecore frees it. The
+ * value is the stamp of the last event of those that are all processed, in
+ * the order they were injected, so it never skips back, and a stamp is
+ * passed over only when it was forgotten.
+ *
+ * What a frame listener may conclude: the render began with the value it
+ * reads, and an event processed while the render was running, in the
+ * background for a canvas that does that, is not in the frame. */
+E_API Eina_Bool e_comp_wl_input_stamps_get(uint64_t *processed);
 
 EINTERN int _e_comp_wl_input_keymap_fd_get(void);
 

@@ -135,6 +135,7 @@ wl_protocol_tests = [
   ['virtual-output', 'test_virtual_output.c'],
   ['virtual-output-zones', 'test_virtual_output_zones.c'],
   ['input-inject', 'test_input_inject.c'],
+  ['input-stamps', 'test_input_stamps.c'],
   ['frame-listener', 'test_frame_listener.c'],
   ['frame-listener-zones', 'test_frame_listener_zones.c'],
   ['headless-fullscreen', 'test_headless_fullscreen.c'],
