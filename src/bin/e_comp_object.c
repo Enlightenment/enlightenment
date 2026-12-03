@@ -1130,14 +1130,40 @@ _e_comp_intercept_move(void *data, Evas_Object *obj, int x, int y)
      }
 }
 
+/* During an interactive resize a wayland client's buffer leads: the frame
+ * keeps the size of the last buffer the client committed, and only changes
+ * once it has committed another one. X clients are resized with their
+ * window. */
+static Eina_Bool
+_e_comp_object_resize_buffer_leads(const E_Comp_Object *cw)
+{
+   return e_client_util_resizing_get(cw->ec) && (!e_client_has_xwindow(cw->ec)) &&
+          (!cw->ec->shading) && (!cw->ec->shaded);
+}
+
+/* Whether a frame of this size is the one the client's buffer fills. */
+static Eina_Bool
+_e_comp_object_buffer_fits(E_Comp_Object *cw, int w, int h)
+{
+   int pw, ph;
+
+   if (!e_pixmap_size_get(cw->ec->pixmap, &pw, &ph)) return EINA_TRUE;
+   if (cw->content_w > 0)
+     pw = cw->content_w, ph = cw->content_h;
+   e_comp_object_frame_wh_unadjust(cw->smart_obj, w, h, &w, &h);
+   return (w == pw) && (h == ph);
+}
+
 static void
 _e_comp_intercept_resize(void *data, Evas_Object *obj, int w, int h)
 {
    E_Comp_Object *cw = data;
    int pw = 0, ph = 0, fw, fh, iw, ih, prev_w, prev_h, x, y;
-   Eina_Bool frame_leads;
+   Evas_Coord_Size requested;
 
    if ((w < 1) || (h < 1)) return;
+   requested.w = w;
+   requested.h = h;
    /* if frame_object does not exist, client_inset indicates CSD.
     * this means that ec->client matches cw->w/h, the opposite
     * of SSD.
@@ -1157,6 +1183,8 @@ _e_comp_intercept_resize(void *data, Evas_Object *obj, int w, int h)
              cw->ec->client.h = h - cw->client_inset.t - cw->client_inset.b;
              evas_object_smart_callback_call(obj, "client_resize", NULL);
           }
+        else if (_e_comp_object_resize_buffer_leads(cw))
+          evas_object_smart_callback_call(obj, "client_resize", &requested);
         return;
      }
    /* guarantee that fullscreen is fullscreen */
@@ -1212,6 +1240,11 @@ _e_comp_intercept_resize(void *data, Evas_Object *obj, int w, int h)
           }
         return;
      }
+   if (_e_comp_object_resize_buffer_leads(cw))
+     {
+        evas_object_smart_callback_call(obj, "client_resize", &requested);
+        if (!_e_comp_object_buffer_fits(cw, w, h)) return;
+     }
    if ((!cw->ec->internal) && e_client_util_resizing_get(cw->ec) && cw->ec->netwm.sync.request &&
        ((cw->ec->w != w) || (cw->ec->h != h)))
      {
@@ -1262,24 +1295,17 @@ _e_comp_intercept_resize(void *data, Evas_Object *obj, int w, int h)
      pw = cw->content_w, ph = cw->content_h;
    prev_w = cw->w, prev_h = cw->h;
    e_comp_object_frame_wh_adjust(obj, 0, 0, &fw, &fh);
-   /* During an interactive resize of a wayland client the frame leads and
-    * the buffer catches up a commit later: do not clamp the frame to the old
-    * buffer, but still tell the client through "client_resize". */
-   frame_leads = e_client_util_resizing_get(cw->ec) && (!e_client_has_xwindow(cw->ec));
    /* check shading and clamp to pixmap size for regular clients */
    if ((!cw->ec->shading) && (!cw->ec->shaded) && (!cw->ec->input_only) && (!cw->ec->override) &&
        (((w - fw != pw) || (h - fh != ph))))
      {
         //INF("CALLBACK: REQ(%dx%d) != CUR(%dx%d)", w - fw, h - fh, pw, ph);
         evas_object_smart_callback_call(obj, "client_resize", NULL);
-        if (!frame_leads)
-          {
-             /* flip for CSD */
-             if (cw->frame_object || cw->ec->input_only)
-               e_comp_object_frame_wh_adjust(obj, pw, ph, &w, &h);
-             else
-               w = pw, h = ph;
-          }
+        /* flip for CSD */
+        if (cw->frame_object || cw->ec->input_only)
+          e_comp_object_frame_wh_adjust(obj, pw, ph, &w, &h);
+        else
+          w = pw, h = ph;
         if ((cw->w == w) && (cw->h == h))
           {
              /* going to be a noop resize which won't trigger smart resize */

@@ -103,3 +103,23 @@ enable it.
 
 Remove it, and this section, once wlcs's surface builders commit before
 attaching. That is still not the case in wlcs 1.8.2.
+
+## The interactive resize tests
+
+`XdgToplevelStableTest.surface_can_be_resized_interactively` and its
+`XdgToplevelV6Test` twin are expected to fail.
+
+They drag the top-left corner of a window whose client never acknowledges a
+configure and never commits another buffer, then expect the window to have
+grown under the pointer. That is the server-driven resize of Mir, which wlcs
+was written for. E lets the buffer lead: an interactive resize only sends
+configures, and the window changes once the client has committed a buffer,
+of the size it chose. That is what
+[xdg-shell](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml)
+describes - the configure of a resize is a maximum, and a state applies on
+the commit that follows its `ack_configure` - and it is the only way not to
+show a buffer at a size it was not drawn for.
+
+`wl-resize-buffer-leads` in `src/tests/wayland/` covers the behaviour E
+wants. There is no relaxation for these two: one would only make them pass
+on a code path no client takes.

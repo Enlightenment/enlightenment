@@ -80,6 +80,7 @@ wl_protocol_tests = [
   ['buffer-release', 'test_buffer_release.c'],
   ['buffer-hold', 'test_buffer_hold.c'],
   ['client-move', 'test_client_move.c'],
+  ['resize-buffer-leads', 'test_resize_buffer_leads.c'],
   ['pointer-frame', 'test_pointer_frame.c'],
   ['surface-unmap', 'test_surface_unmap.c'],
   ['pointer-focus', 'test_pointer_focus.c'],

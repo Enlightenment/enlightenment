@@ -40,6 +40,10 @@ static int64_t surface_id = 0;
 static Eina_List *grab_clients;
 static Eina_List *grab_cbs;
 
+/* The client size the interactive resize last sent a configure for: one
+ * goes out per size, not per pointer motion. */
+static Evas_Coord_Size _e_comp_wl_resize_requested;
+
 /* local functions */
 
 static Eina_Bool
@@ -1132,9 +1136,13 @@ _e_comp_wl_evas_cb_maximize_pre(void *data, Evas_Object *obj EINA_UNUSED, void *
      }
 }
 
+/* "client_resize" comes with the size of the frame an interactive resize is
+ * asking for, which the frame only takes once the client has drawn it, and
+ * with nothing when the frame has already been resized. */
 static void
-_e_comp_wl_evas_cb_resize(void *data, Evas_Object *obj EINA_UNUSED, void *event EINA_UNUSED)
+_e_comp_wl_evas_cb_resize(void *data, Evas_Object *obj EINA_UNUSED, void *event)
 {
+   Evas_Coord_Size *requested = event;
    E_Client *ec;
 
    if (!(ec = data)) return;
@@ -1148,68 +1156,22 @@ _e_comp_wl_evas_cb_resize(void *data, Evas_Object *obj EINA_UNUSED, void *event 
     * configure would countermand one still in flight, e.g. a maximise. */
    if (ec->comp_data->in_commit) return;
 
-   if (e_client_util_resizing_get(ec) && e_comp_wl->resize.edges)
+   if (requested)
      {
-        int x, y, dmx, dmy;
+        int w = requested->w, h = requested->h;
 
-        /* button is 0 for a resize that did not start from a press. */
-        if ((ec->moveinfo.down.button >= 1) && (ec->moveinfo.down.button <= 3))
-          {
-             int b = ec->moveinfo.down.button - 1;
-
-             x = ec->mouse.last_down[b].w;
-             y = ec->mouse.last_down[b].h;
-             dmx = ec->mouse.last_down[b].mx;
-             dmy = ec->mouse.last_down[b].my;
-          }
-        else
-          {
-             x = ec->moveinfo.down.w;
-             y = ec->moveinfo.down.h;
-             dmx = ec->moveinfo.down.mx;
-             dmy = ec->moveinfo.down.my;
-          }
         if (e_comp_object_frame_exists(ec->frame))
-          e_comp_object_frame_wh_unadjust(ec->frame, x, y, &x, &y);
-
-        switch (ec->resize_mode)
-          {
-           case E_POINTER_RESIZE_TL:
-           case E_POINTER_RESIZE_L:
-           case E_POINTER_RESIZE_BL:
-             x += dmx - ec->mouse.current.mx;
-             break;
-           case E_POINTER_RESIZE_TR:
-           case E_POINTER_RESIZE_R:
-           case E_POINTER_RESIZE_BR:
-             x += ec->mouse.current.mx - dmx;
-             break;
-           default:
-             break;;
-          }
-        switch (ec->resize_mode)
-          {
-           case E_POINTER_RESIZE_TL:
-           case E_POINTER_RESIZE_T:
-           case E_POINTER_RESIZE_TR:
-             y += dmy - ec->mouse.current.my;
-             break;
-           case E_POINTER_RESIZE_BL:
-           case E_POINTER_RESIZE_B:
-           case E_POINTER_RESIZE_BR:
-             y += ec->mouse.current.my - dmy;
-             break;
-           default:
-             break;
-          }
-        x = E_CLAMP(x, 1, x);
-        y = E_CLAMP(y, 1, y);
+          e_comp_object_frame_wh_unadjust(ec->frame, w, h, &w, &h);
+        w = MAX(w, 1);
+        h = MAX(h, 1);
+        if ((w == _e_comp_wl_resize_requested.w) && (h == _e_comp_wl_resize_requested.h)) return;
+        _e_comp_wl_resize_requested.w = w;
+        _e_comp_wl_resize_requested.h = h;
         ec->comp_data->shell.configure_send(ec->comp_data->shell.surface,
-                                            e_comp_wl->resize.edges,
-                                            x, y);
+                                            e_comp_wl->resize.edges, w, h);
+        return;
      }
-   else
-     _e_comp_wl_configure_send(ec, 1, EINA_TRUE);
+   _e_comp_wl_configure_send(ec, 1, EINA_TRUE);
 }
 
 static void
@@ -3524,6 +3486,8 @@ _e_comp_wl_client_cb_resize_begin(void *data EINA_UNUSED, E_Client *ec)
    e_comp_wl->ptr.button_mask = 0;
    if (e_client_has_xwindow(ec)) return;
    e_comp_wl->resize.edges = 0;
+   _e_comp_wl_resize_requested.w = 0;
+   _e_comp_wl_resize_requested.h = 0;
    if (ec->keyboard_resizing) return;
    switch (ec->resize_mode)
      {
