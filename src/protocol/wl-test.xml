@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="18">
+  <interface name="wl_test" version="19">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -652,5 +652,36 @@
       <arg name="processed_hi" type="uint"/>
       <arg name="processed_lo" type="uint"/>
     </event>
+
+    <event name="stamps_acknowledged" since="19">
+      <description summary="the acknowledged stamp, after a stamps event">
+        Sent right after each stamps event, with the acknowledged value
+        e_comp_wl_input_stamps_get() gave in the same call.
+      </description>
+      <arg name="acknowledged_hi" type="uint"/>
+      <arg name="acknowledged_lo" type="uint"/>
+    </event>
+
+    <event name="frame_stamps_acknowledged" since="19">
+      <description summary="the acknowledged stamp, after a frame_stamps event">
+        Sent right after each frame_stamps event, with the acknowledged value
+        the same call to e_comp_wl_input_stamps_get() gave.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="zone" type="uint"/>
+      <arg name="acknowledged_hi" type="uint"/>
+      <arg name="acknowledged_lo" type="uint"/>
+    </event>
+
+    <request name="render_now" since="19">
+      <description summary="render the canvas at once, as a screenshot does">
+        Damages the whole canvas and renders it synchronously from this
+        request, with ecore_evas_manual_render() as the shot module does,
+        so that the render happens before whatever E has queued for its next
+        main loop iteration, such as the update of a client that committed in
+        the same batch of requests. The frame listeners are called as for
+        any frame.
+      </description>
+    </request>
   </interface>
 </protocol>

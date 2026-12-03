@@ -17,6 +17,7 @@
 #include "fractional-scale-v1-server-protocol.h"
 #include "single-pixel-buffer-v1-server-protocol.h"
 #include "content-type-v1-server-protocol.h"
+#include "efl-input-ack-server-protocol.h"
 
 /* mutter uses 32, seems reasonable */
 #define HANDLE_LEN 32
@@ -2042,6 +2043,85 @@ static const struct wp_content_type_manager_v1_interface _e_wp_content_type_mana
    _e_wp_content_type_manager_v1_cb_get_surface_content_type,
 };
 
+/* efl_input_ack_v1: a client says which input a commit reflects, for E to
+ * measure how long input takes to show. See efl-input-ack.xml. The time is
+ * state of the surface like any other: applied by the commit, and by the one
+ * of the parent for a synchronized sub-surface. */
+
+static void
+_e_efl_input_ack_v1_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_efl_input_ack_v1_cb_set_time(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t time)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+
+   if ((!ec) || e_object_is_del(E_OBJECT(ec)) || (!ec->comp_data)) return;
+
+   ec->comp_data->pending.input_time = time;
+   ec->comp_data->pending.has_input_time = EINA_TRUE;
+}
+
+static const struct efl_input_ack_v1_interface _e_efl_input_ack_v1_interface =
+{
+   _e_efl_input_ack_v1_cb_destroy,
+   _e_efl_input_ack_v1_cb_set_time,
+};
+
+static void
+_e_efl_input_ack_v1_res_destroy(struct wl_resource *resource)
+{
+   E_Client *ec = wl_resource_get_user_data(resource);
+
+   if ((!ec) || e_object_is_del(E_OBJECT(ec)) || (!ec->comp_data)) return;
+   if (ec->comp_data->input_ack_resource != resource) return;
+
+   ec->comp_data->input_ack_resource = NULL;
+   ec->comp_data->pending.has_input_time = EINA_FALSE;
+}
+
+static void
+_e_efl_input_ack_manager_v1_cb_destroy(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_efl_input_ack_manager_v1_cb_get_input_ack(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *surface)
+{
+   E_Client *ec = wl_resource_get_user_data(surface);
+   struct wl_resource *res;
+
+   if (ec->comp_data->input_ack_resource)
+     {
+        wl_resource_post_error(resource,
+                               EFL_INPUT_ACK_MANAGER_V1_ERROR_ALREADY_CONSTRUCTED,
+                               "wl_surface already has an efl_input_ack_v1");
+        return;
+     }
+
+   res = wl_resource_create(client, &efl_input_ack_v1_interface,
+                            wl_resource_get_version(resource), id);
+   if (!res)
+     {
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+
+   wl_resource_set_implementation(res, &_e_efl_input_ack_v1_interface, ec,
+                                  _e_efl_input_ack_v1_res_destroy);
+   ec->comp_data->input_ack_resource = res;
+}
+
+static const struct efl_input_ack_manager_v1_interface _e_efl_input_ack_manager_v1_interface =
+{
+   _e_efl_input_ack_manager_v1_cb_destroy,
+   _e_efl_input_ack_manager_v1_cb_get_input_ack,
+};
+
 #define GLOBAL_BIND_CB(NAME, IFACE, ...) \
 static void \
 _e_comp_wl_##NAME##_cb_bind(struct wl_client *client, void *data EINA_UNUSED, uint32_t version, uint32_t id) \
@@ -2074,6 +2154,7 @@ GLOBAL_BIND_CB(wp_viewporter, wp_viewporter_interface)
 GLOBAL_BIND_CB(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface)
 GLOBAL_BIND_CB(wp_single_pixel_buffer_manager_v1, wp_single_pixel_buffer_manager_v1_interface)
 GLOBAL_BIND_CB(wp_content_type_manager_v1, wp_content_type_manager_v1_interface)
+GLOBAL_BIND_CB(efl_input_ack_manager_v1, efl_input_ack_manager_v1_interface)
 GLOBAL_BIND_CB(wp_presentation, wp_presentation_interface,
      wp_presentation_send_clock_id(res, CLOCK_MONOTONIC);
 )
@@ -2185,6 +2266,7 @@ e_comp_wl_extensions_init(void)
    GLOBAL_CREATE_OR_RETURN(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_single_pixel_buffer_manager_v1, wp_single_pixel_buffer_manager_v1_interface, 1);
    GLOBAL_CREATE_OR_RETURN(wp_content_type_manager_v1, wp_content_type_manager_v1_interface, 1);
+   GLOBAL_CREATE_OR_RETURN(efl_input_ack_manager_v1, efl_input_ack_manager_v1_interface, 1);
    if (!e_comp_wl_text_input_init()) return EINA_FALSE;
    e_comp_wl_privileges_init();
 

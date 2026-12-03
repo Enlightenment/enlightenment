@@ -24,6 +24,7 @@ e_test_globals = executable('e_test_globals',
 test_proto_src = []
 foreach p: [
   '../../protocol/wl-test.xml',
+  '../../protocol/efl-input-ack.xml',
   '@0@/stable/xdg-shell/xdg-shell.xml'.format(dir_wayland_protocols),
   '@0@/unstable/xdg-shell/xdg-shell-unstable-v6.xml'.format(dir_wayland_protocols),
   '@0@/unstable/xdg-foreign/xdg-foreign-unstable-v1.xml'.format(dir_wayland_protocols),
@@ -136,6 +137,7 @@ wl_protocol_tests = [
   ['virtual-output-zones', 'test_virtual_output_zones.c'],
   ['input-inject', 'test_input_inject.c'],
   ['input-stamps', 'test_input_stamps.c'],
+  ['input-ack', 'test_input_ack.c'],
   ['frame-listener', 'test_frame_listener.c'],
   ['frame-listener-zones', 'test_frame_listener_zones.c'],
   ['headless-fullscreen', 'test_headless_fullscreen.c'],

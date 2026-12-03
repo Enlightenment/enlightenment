@@ -1083,6 +1083,7 @@ static Eina_List *_inject_held = NULL;
 typedef struct
 {
    const void *event;
+   unsigned int time;
    uint64_t stamp;
    Eina_Bool done;
 } E_Comp_Wl_Input_Stamp;
@@ -1091,6 +1092,7 @@ typedef struct
 typedef struct
 {
    uint64_t processed;
+   uint64_t acknowledged;
 } E_Comp_Wl_Input_Stamps;
 
 static E_Comp_Wl_Input_Stamp _stamps[STAMPS_MAX];
@@ -1100,9 +1102,25 @@ static E_Comp_Wl_Input_Stamp _stamps[STAMPS_MAX];
 static uint64_t _stamps_next = 0;
 static uint64_t _stamps_prefix = 0;
 static E_Comp_Wl_Input_Stamps _stamps_live;
+/* The number, from 1, of the event the acknowledged stamp is of, so that an
+ * acknowledgement never goes back. */
+static uint64_t _stamps_acknowledged_number = 0;
 
+/* What a client has acknowledged and no frame can show yet is kept in its
+ * client data, as the number and stamp of the event, the greatest of them,
+ * and its client is on this list. A client has one value: a newer commit that
+ * is acknowledged while the content of an older one is queued replaces it, so
+ * that an acknowledgement is never read before the first frame that can
+ * contain the content, but may be read later.
+ *
+ * It is let go when nothing is queued for the client: E updates a client
+ * from a job that runs before it renders, so the render that begins next
+ * takes the content. It is not enough to let it go when a render begins: a
+ * render made on request, as a screenshot is, can come before the job. */
+static Eina_List *_ack_waiting = NULL;
+
+static void _e_comp_wl_input_ack_release_ready(void);
 static void _e_comp_wl_input_frame_callbacks_ensure(void);
-
 /* The values E reports from a frame listener: those of the canvas when the
  * render began, since what happens while it renders is not in the frame. A
  * render in the background is not started before the previous one is
@@ -1147,7 +1165,7 @@ _e_comp_wl_input_inject_free(void *data, void *ev)
  * ring unless the event is posted. */
 static void
 _e_comp_wl_input_inject_post(int type, void *ev, Ecore_End_Cb free_cb,
-                             unsigned int timestamp EINA_UNUSED, uint64_t stamp)
+                             unsigned int timestamp, uint64_t stamp)
 {
    E_Comp_Wl_Input_Stamp *slot = &_stamps[_stamps_next % STAMPS_MAX];
 
@@ -1162,6 +1180,7 @@ _e_comp_wl_input_inject_post(int type, void *ev, Ecore_End_Cb free_cb,
    if ((_stamps_next - _stamps_prefix) >= STAMPS_MAX)
      _stamps_prefix = _stamps_next - STAMPS_MAX + 1;
    slot->event = ev;
+   slot->time = timestamp;
    slot->stamp = stamp;
    slot->done = EINA_FALSE;
    _stamps_next++;
@@ -1260,6 +1279,7 @@ _e_comp_wl_input_inject_cb_mouse_move(void *data EINA_UNUSED, int type EINA_UNUS
 static void
 _e_comp_wl_input_cb_render_pre(void *data EINA_UNUSED, Evas *e EINA_UNUSED, void *event_info EINA_UNUSED)
 {
+   _e_comp_wl_input_ack_release_ready();
    _stamps_render = _stamps_live;
 }
 
@@ -1312,7 +1332,8 @@ _e_comp_wl_input_inject_shutdown(void)
    E_FREE_LIST(_inject_touches, free);
    _inject_held = eina_list_free(_inject_held);
    _dispatched_seen = EINA_FALSE;
-   _stamps_next = _stamps_prefix = 0;
+   _ack_waiting = eina_list_free(_ack_waiting);
+   _stamps_next = _stamps_prefix = _stamps_acknowledged_number = 0;
    memset(&_stamps_live, 0, sizeof(_stamps_live));
    memset(&_stamps_render, 0, sizeof(_stamps_render));
    memset(&_stamps_frame, 0, sizeof(_stamps_frame));
@@ -1331,12 +1352,105 @@ _e_comp_wl_input_inject_shutdown(void)
    E_FREE_FUNC(_inject_keymap, xkb_keymap_unref);
 }
 
+/* The latest event, in the order they were posted, that was dispatched and
+ * whose time is not later than the time of a client. The difference is read
+ * as signed so that the 32 bit millisecond clock can wrap. Only dispatched
+ * events are candidates, as a client cannot have been sent the others.
+ * Milliseconds are coarse: of several events with that very time, a client
+ * that says it may have seen only the first, so it is the one credited. The
+ * number returned is the one of the event from 1. */
+static Eina_Bool
+_e_comp_wl_input_stamp_resolve(unsigned int time, uint64_t *number, uint64_t *stamp)
+{
+   uint64_t n, k, oldest = (_stamps_next > STAMPS_MAX) ? (_stamps_next - STAMPS_MAX) : 0;
+   const E_Comp_Wl_Input_Stamp *slot;
+
+   for (n = _stamps_next; n > oldest; n--)
+     {
+        slot = &_stamps[(n - 1) % STAMPS_MAX];
+        if ((!slot->done) || ((int32_t)(time - slot->time) < 0)) continue;
+
+        if (slot->time == time)
+          {
+             for (k = n - 1; k > oldest; k--)
+               {
+                  if (_stamps[(k - 1) % STAMPS_MAX].time != time) break;
+                  if (_stamps[(k - 1) % STAMPS_MAX].done) n = k;
+               }
+             slot = &_stamps[(n - 1) % STAMPS_MAX];
+          }
+        *number = n;
+        *stamp = slot->stamp;
+        return EINA_TRUE;
+     }
+   return EINA_FALSE;
+}
+
+/* See _e_comp_wl_input_ack_ready(). */
+static Eina_Bool
+_e_comp_wl_input_ack_ready(E_Client *ec)
+{
+   return !eina_list_data_find(e_comp->updates, ec);
+}
+
+static void
+_e_comp_wl_input_ack_release(E_Client *ec)
+{
+   E_Comp_Wl_Client_Data *cdata = ec->comp_data;
+
+   _ack_waiting = eina_list_remove(_ack_waiting, ec);
+   if (cdata->input_ack_number > _stamps_acknowledged_number)
+     {
+        _stamps_acknowledged_number = cdata->input_ack_number;
+        _stamps_live.acknowledged = cdata->input_ack_stamp;
+     }
+   cdata->input_ack_number = 0;
+}
+
+static void
+_e_comp_wl_input_ack_release_ready(void)
+{
+   E_Client *ec;
+   Eina_List *l, *ll;
+
+   EINA_LIST_FOREACH_SAFE(_ack_waiting, l, ll, ec)
+     {
+        if (_e_comp_wl_input_ack_ready(ec)) _e_comp_wl_input_ack_release(ec);
+     }
+}
+
+EINTERN void
+e_comp_wl_input_ack_commit(E_Client *ec, Eina_Bool has_time, unsigned int time)
+{
+   E_Comp_Wl_Client_Data *cdata = ec->comp_data;
+   uint64_t number, stamp;
+
+   if (has_time && _e_comp_wl_input_stamp_resolve(time, &number, &stamp) &&
+       (number > cdata->input_ack_number))
+     {
+        cdata->input_ack_number = number;
+        cdata->input_ack_stamp = stamp;
+     }
+   if (!cdata->input_ack_number) return;
+
+   if (_e_comp_wl_input_ack_ready(ec)) _e_comp_wl_input_ack_release(ec);
+   else if (!eina_list_data_find(_ack_waiting, ec))
+     _ack_waiting = eina_list_append(_ack_waiting, ec);
+}
+
+EINTERN void
+e_comp_wl_input_ack_client_del(E_Client *ec)
+{
+   _ack_waiting = eina_list_remove(_ack_waiting, ec);
+}
+
 E_API Eina_Bool
-e_comp_wl_input_stamps_get(uint64_t *processed)
+e_comp_wl_input_stamps_get(uint64_t *processed, uint64_t *acknowledged)
 {
    const E_Comp_Wl_Input_Stamps *stamps = _stamps_in_frame ? &_stamps_frame : &_stamps_live;
 
    if (processed) *processed = stamps->processed;
+   if (acknowledged) *acknowledged = stamps->acknowledged;
    return !!e_comp_wl;
 }
 

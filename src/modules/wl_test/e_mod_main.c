@@ -660,12 +660,15 @@ _wl_test_cb_frame(void *data, const E_Comp_Canvas_Frame *frame)
 
    if (fl->stamps_watch)
      {
-        uint64_t processed;
+        uint64_t processed, acknowledged;
 
-        e_comp_wl_input_stamps_get(&processed);
+        e_comp_wl_input_stamps_get(&processed, &acknowledged);
         wl_test_send_frame_stamps(fl->resource, fl->id, zone->num, fz->count,
                                   processed >> 32, processed & 0xffffffff,
                                   fz->argb);
+        wl_test_send_frame_stamps_acknowledged(fl->resource, fl->id, zone->num,
+                                               acknowledged >> 32,
+                                               acknowledged & 0xffffffff);
      }
 
    if (!fl->remove_id) return;
@@ -1151,10 +1154,12 @@ _wl_test_cb_input_inject(struct wl_client *client EINA_UNUSED, struct wl_resourc
 static void
 _wl_test_cb_get_stamps(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
 {
-   uint64_t processed;
-   Eina_Bool ok = e_comp_wl_input_stamps_get(&processed);
+   uint64_t processed, acknowledged;
+   Eina_Bool ok = e_comp_wl_input_stamps_get(&processed, &acknowledged);
 
    wl_test_send_stamps(resource, ok, processed >> 32, processed & 0xffffffff);
+   wl_test_send_stamps_acknowledged(resource, acknowledged >> 32,
+                                    acknowledged & 0xffffffff);
 }
 
 static void
@@ -1209,7 +1214,7 @@ _wl_test_trap_cb_move(void *data EINA_UNUSED, int type EINA_UNUSED, void *event)
    uint64_t processed;
 
    if (ev->timestamp != _trap.probe_time) return ECORE_CALLBACK_PASS_ON;
-   e_comp_wl_input_stamps_get(&processed);
+   e_comp_wl_input_stamps_get(&processed, NULL);
    wl_test_send_trap_stamps(resource, processed >> 32, processed & 0xffffffff);
    return ECORE_CALLBACK_PASS_ON;
 }
@@ -1224,6 +1229,16 @@ _wl_test_cb_event_trap(struct wl_client *client EINA_UNUSED, struct wl_resource 
    _trap.filter = ecore_event_filter_add(NULL, _wl_test_trap_cb_filter, NULL, NULL);
    _trap.handler = ecore_event_handler_prepend(ECORE_EVENT_MOUSE_MOVE,
                                                _wl_test_trap_cb_move, NULL);
+}
+
+static void
+_wl_test_cb_render_now(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED)
+{
+   int w, h;
+
+   ecore_evas_geometry_get(e_comp->ee, NULL, NULL, &w, &h);
+   evas_damage_rectangle_add(e_comp->evas, 0, 0, w, h);
+   ecore_evas_manual_render(e_comp->ee);
 }
 
 static const struct wl_test_interface _wl_test_implementation =
@@ -1268,6 +1283,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_frame_stamps_watch,
    _wl_test_cb_input_burst,
    _wl_test_cb_event_trap,
+   _wl_test_cb_render_now,
 };
 
 static void
@@ -1311,7 +1327,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 18,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 19,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

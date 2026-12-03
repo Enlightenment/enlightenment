@@ -2217,6 +2217,10 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
      }
    ec->comp_data->in_commit = 0;
 
+   /* After the damage, which is what tells whether the content is queued. */
+   e_comp_wl_input_ack_commit(ec, state->has_input_time, state->input_time);
+   state->has_input_time = EINA_FALSE;
+
    /* place_above/place_below are double-buffered: they take effect when
     * the parent's state is applied. */
    if (ec->comp_data->sub.restack_target == ec)
@@ -2834,6 +2838,12 @@ _e_comp_wl_subsurface_commit_to_cache(E_Client *ec)
    sdata->cached.buffer_transform = cdata->pending.buffer_transform;
    sdata->cached.viewport = cdata->pending.viewport;
    sdata->cached.content_type = cdata->pending.content_type;
+   if (cdata->pending.has_input_time)
+     {
+        sdata->cached.input_time = cdata->pending.input_time;
+        sdata->cached.has_input_time = EINA_TRUE;
+        cdata->pending.has_input_time = EINA_FALSE;
+     }
 
    if (cdata->pending.new_attach)
      {
@@ -3308,6 +3318,9 @@ _e_comp_wl_client_cb_del(void *data EINA_UNUSED, E_Client *ec)
      wl_resource_set_user_data(ec->comp_data->fractional_scale_resource, NULL);
    if (ec->comp_data->content_type_resource)
      wl_resource_set_user_data(ec->comp_data->content_type_resource, NULL);
+   if (ec->comp_data->input_ack_resource)
+     wl_resource_set_user_data(ec->comp_data->input_ack_resource, NULL);
+   e_comp_wl_input_ack_client_del(ec);
    _e_comp_wl_touch_points_drop(ec);
 
    /* remove sub list */

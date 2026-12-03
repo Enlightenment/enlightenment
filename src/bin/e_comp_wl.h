@@ -102,6 +102,9 @@ struct _E_Comp_Wl_Surface_State
    int buffer_transform;
    E_Comp_Wl_Viewport viewport;
    int content_type;
+   /* efl_input_ack_v1.set_time, until a commit applies it. */
+   unsigned int input_time;
+   Eina_Bool has_input_time E_BITFIELD;
    Eina_Bool new_attach E_BITFIELD;
    Eina_Bool has_data E_BITFIELD;
 };
@@ -200,6 +203,10 @@ typedef struct E_Comp_Wl_Extension_Data
      {
         struct wl_global *global;
      } wp_content_type_manager_v1;
+   struct
+     {
+        struct wl_global *global;
+     } efl_input_ack_manager_v1;
    struct
      {
         struct wl_global *global;
@@ -426,6 +433,12 @@ struct _E_Comp_Wl_Client_Data
     * nothing in E acts on it yet. */
    struct wl_resource *content_type_resource;
    int content_type;
+   /* efl_input_ack_v1, at most one. What it says is in the surface state. */
+   struct wl_resource *input_ack_resource;
+   /* What it acknowledged that E has not shown yet: the number of the input
+    * event, from 1, and its stamp. See e_comp_wl_input.c. */
+   uint64_t input_ack_number;
+   uint64_t input_ack_stamp;
    /* The preferred_scale last sent on it, in 120ths. */
    int fractional_scale;
 

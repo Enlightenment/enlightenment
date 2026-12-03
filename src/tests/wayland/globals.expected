@@ -1,5 +1,6 @@
 action_route	1
 efl_aux_hints	1
+efl_input_ack_manager_v1	1
 wl_compositor	4
 wl_data_device_manager	3
 wl_output	4

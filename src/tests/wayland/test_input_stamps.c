@@ -65,11 +65,26 @@ _frame_stamps(void *d __attribute__((unused)), struct wl_test *t __attribute__((
    frames[frame_count++] = _u64(phi, plo);
 }
 
+static void
+_acknowledged(void *d __attribute__((unused)), struct wl_test *t __attribute__((unused)),
+             uint32_t hi __attribute__((unused)), uint32_t lo __attribute__((unused)))
+{
+}
+
+static void
+_frame_acknowledged(void *d __attribute__((unused)), struct wl_test *t __attribute__((unused)),
+                    uint32_t id __attribute__((unused)), uint32_t zone __attribute__((unused)),
+                    uint32_t hi __attribute__((unused)), uint32_t lo __attribute__((unused)))
+{
+}
+
 static const struct wl_test_listener _tester_listener =
 {
    .stamps = _stamps,
    .frame_stamps = _frame_stamps,
    .trap_stamps = _trap_stamps,
+   .stamps_acknowledged = _acknowledged,
+   .frame_stamps_acknowledged = _frame_acknowledged,
 };
 
 static void
@@ -360,8 +375,8 @@ main(void)
    Tk_Toplevel *top;
 
    tk = tk_connect(PROG);
-   tester = tk_bind(tk, &wl_test_interface, 18);
-   if (!tester) tk_fail(tk, "no wl_test version 18");
+   tester = tk_bind(tk, &wl_test_interface, 19);
+   if (!tester) tk_fail(tk, "no wl_test version 19");
    wl_test_add_listener(tester, &_tester_listener, NULL);
    top = tk_toplevel_new(tk, APP, "input stamps", 200, 150);
    tk_settle(tk);
