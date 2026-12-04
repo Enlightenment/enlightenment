@@ -419,7 +419,7 @@ _wl_test_cb_render_post(void *data, Evas *e EINA_UNUSED, void *event EINA_UNUSED
    if (pixels) pixel->argb = pixels[0];
 }
 
-/* A GL canvas has no buffer to read, so render once with a snapshot of the
+/* A GL canvas with no frames to read: render once with a snapshot of the
  * pixel on top, as the shot module does. */
 static unsigned int
 _wl_test_pixel_snapshot(int x, int y)
@@ -444,6 +444,44 @@ _wl_test_pixel_snapshot(int x, int y)
    return pixel.argb;
 }
 
+typedef struct
+{
+   int x, y;
+   unsigned int argb;
+   Eina_Bool ok;
+} Wl_Test_Pixel_Frame;
+
+static void
+_wl_test_cb_pixel_frame(void *data, const E_Comp_Canvas_Frame *frame)
+{
+   Wl_Test_Pixel_Frame *pf = data;
+   E_Comp_Canvas_Frame_Dmabuf dmabuf;
+
+   if (pf->ok) return;
+   if (!e_comp_canvas_frame_dmabuf_get(frame, &dmabuf)) return;
+   pf->ok = _wl_test_dmabuf_pixel(&dmabuf, pf->x, pf->y, &pf->argb);
+   _wl_test_dmabuf_close(&dmabuf);
+}
+
+/* A GL canvas the frames of which are dmabufs: render it whole once and read
+ * the pixel from the frame. EINA_FALSE when the canvas gives none. */
+static Eina_Bool
+_wl_test_pixel_frame(int x, int y, unsigned int *argb)
+{
+   Wl_Test_Pixel_Frame pf = { x, y, 0, EINA_FALSE };
+   E_Comp_Canvas_Frame_Listener *listener;
+   int w, h;
+
+   listener = e_comp_canvas_frame_listener_add(_wl_test_cb_pixel_frame, &pf);
+   if (!listener) return EINA_FALSE;
+   ecore_evas_geometry_get(e_comp->ee, NULL, NULL, &w, &h);
+   evas_damage_rectangle_add(e_comp->evas, 0, 0, w, h);
+   ecore_evas_manual_render(e_comp->ee);
+   e_comp_canvas_frame_listener_del(listener);
+   *argb = pf.argb;
+   return pf.ok;
+}
+
 static void
 _wl_test_cb_get_pixel(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t x, int32_t y)
 {
@@ -459,7 +497,8 @@ _wl_test_cb_get_pixel(struct wl_client *client EINA_UNUSED, struct wl_resource *
              pixels = ecore_evas_buffer_pixels_get(e_comp->ee);
              if (pixels) argb = pixels[(y * w) + x];
           }
-        else
+        else if ((!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN)) ||
+                 (!_wl_test_pixel_frame(x, y, &argb)))
           argb = _wl_test_pixel_snapshot(x, y);
      }
    wl_test_send_pixel(resource, x, y, argb);
