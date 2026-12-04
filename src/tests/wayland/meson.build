@@ -148,6 +148,7 @@ wl_protocol_tests = [
   ['frame-listener', 'test_frame_listener.c'],
   ['frame-listener-zones', 'test_frame_listener_zones.c'],
   ['frame-release', 'test_frame_release.c'],
+  ['pointer-away', 'test_pointer_away.c'],
   ['headless-fullscreen', 'test_headless_fullscreen.c'],
   ['headless-saver', 'test_headless_saver.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '0.1'}],
@@ -269,10 +270,6 @@ nested_excluded = {
   # refuses at once, so what these two test is not reached.
   'virtual-output': 'output',
   'virtual-output-zones': 'output',
-  # The nested E believes it has a pointer at 0,0 until the host says
-  # otherwise, and a window mapped there gets its enter: it fails now and
-  # then.
-  'pointer-focus': 'pointer',
 }
 nested_names = []
 foreach t: wl_protocol_tests
@@ -289,15 +286,22 @@ nested_env_base = {'E_TEST_COMPOSITOR': e_test_compositor,
                    'E_TEST_HOST_WARP': e_test_host_warp.full_path()}
 # Tests for the E that is a window of another compositor, where the others
 # cannot read the pixels of a frame.
-nested_only = [['frame-damage', 'test_frame_damage.c']]
+# [name, the test whose program it is, or its source, its arguments]
+nested_only = [['frame-damage', 'test_frame_damage.c', []],
+               ['host-pointer', 'pointer-away', ['host']]]
 run_wl_nested = find_program('run-wl-nested.sh')
 foreach t: nested_only
-  test('wl-' + t[0] + '-nested',
-    run_wl_nested,
-    args: [executable('test_wl_' + t[0].underscorify(),
+  if wl_test_exes.has_key(t[1])
+    exe = wl_test_exes[t[1]]
+  else
+    exe = executable('test_wl_' + t[0].underscorify(),
       [t[1], tk_src, test_proto_src],
       dependencies: [dependency('wayland-client')],
-    )],
+    )
+  endif
+  test('wl-' + t[0] + '-nested',
+    run_wl_nested,
+    args: [exe] + t[2],
     env: environment(nested_env_base),
     depends: [e_test_globals, e_test_host_warp],
     suite: 'wl',
