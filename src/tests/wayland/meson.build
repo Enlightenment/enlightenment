@@ -287,7 +287,24 @@ nested_env_base = {'E_TEST_COMPOSITOR': e_test_compositor,
                    'E_TEST_GL_OFFSCREEN': gl_offscreen,
                    'E_TEST_GLOBALS': e_test_globals.full_path(),
                    'E_TEST_HOST_WARP': e_test_host_warp.full_path()}
+# Tests for the E that is a window of another compositor, where the others
+# cannot read the pixels of a frame.
+nested_only = [['frame-damage', 'test_frame_damage.c']]
 run_wl_nested = find_program('run-wl-nested.sh')
+foreach t: nested_only
+  test('wl-' + t[0] + '-nested',
+    run_wl_nested,
+    args: [executable('test_wl_' + t[0].underscorify(),
+      [t[1], tk_src, test_proto_src],
+      dependencies: [dependency('wayland-client')],
+    )],
+    env: environment(nested_env_base),
+    depends: [e_test_globals, e_test_host_warp],
+    suite: 'wl',
+    is_parallel: false,
+    timeout: 180,
+  )
+endforeach
 foreach t: wl_protocol_tests
   if nested_excluded.has_key(t[0])
     continue
