@@ -50,6 +50,12 @@ foreach p: [
   test_proto_src += gen_scanner_impl.process(p)
 endforeach
 
+# Moves the pointer of the E that hosts the E under test, for run-wl-nested.sh.
+e_test_host_warp = executable('e_test_host_warp',
+  ['e_test_host_warp.c', test_proto_src],
+  dependencies: [dependency('wayland-client')],
+)
+
 # The golden-globals test. Cheap, and the one test every protocol branch has
 # to touch: it makes E's advertised protocol surface a reviewable file.
 test('wl-globals',
@@ -218,14 +224,17 @@ foreach t: wl_protocol_tests
 endforeach
 
 dep_gbm = dependency('gbm', required: false)
+dmabuf_exes = {}
 if dep_gbm.found()
   foreach t : ['alpha', 'reuse', 'format_check']
+    exe = executable('test_wl_dmabuf_' + t,
+      ['test_dmabuf_' + t + '.c', tk_src, test_proto_src],
+      dependencies: [dependency('wayland-client'), dep_gbm],
+    )
+    dmabuf_exes += {t: exe}
     test('wl-dmabuf-' + t.replace('_', '-'),
       run_gl,
-      args: [executable('test_wl_dmabuf_' + t,
-        ['test_dmabuf_' + t + '.c', tk_src, test_proto_src],
-        dependencies: [dependency('wayland-client'), dep_gbm],
-      )],
+      args: [exe],
       env: gl_env,
       suite: 'gl',
       is_parallel: false,
@@ -233,6 +242,87 @@ if dep_gbm.found()
     )
   endforeach
 endif
+
+# The same tests with the E under test nested in another E, on its wl_wl
+# backend, which run-wl-nested.sh sets up: the host is E on the headless
+# backend with GL, as above, so these skip where the gl suite does. What the
+# wl_wl backend does differently is covered here: its output and size come
+# from the host, it draws with GL into a window of it, and it takes the
+# dmabufs of its clients to the host. The tests inject their input in the
+# E under test, as everywhere, with the pointer of the host out of the way.
+#
+# What is left out cannot work on that backend as the test is:
+nested_excluded = {
+  # A frame listener cannot read the pixels of a frame whose canvas is a window
+  # of another compositor: there is no memory of E's to read, and no dmabuf.
+  'frame-listener': 'pixels',
+  'frame-listener-zones': 'pixels',
+  'frame-release': 'pixels',
+  'headless-fullscreen': 'pixels',
+  'headless-saver': 'pixels',
+  'input-ack': 'pixels',
+  # The size of the canvas is two thirds of the host's output, whatever
+  # E_COMP_SIZE says: e_comp_canvas_init() reads it, and wl_wl then takes the
+  # size from the host.
+  'output-size': 'size',
+  # The output is the host's and cannot be resized: e_comp_wl_virtual_output_set()
+  # refuses at once, so what these two test is not reached.
+  'virtual-output': 'output',
+  'virtual-output-zones': 'output',
+  # The nested E believes it has a pointer at 0,0 until the host says
+  # otherwise, and a window mapped there gets its enter: it fails now and
+  # then.
+  'pointer-focus': 'pointer',
+}
+nested_names = []
+foreach t: wl_protocol_tests
+  nested_names += t[0]
+endforeach
+foreach name, reason: nested_excluded
+  if not nested_names.contains(name)
+    error('nested_excluded names a test that is not in wl_protocol_tests: ' + name)
+  endif
+endforeach
+nested_env_base = {'E_TEST_COMPOSITOR': e_test_compositor,
+                   'E_TEST_GL_OFFSCREEN': gl_offscreen,
+                   'E_TEST_GLOBALS': e_test_globals.full_path(),
+                   'E_TEST_HOST_WARP': e_test_host_warp.full_path()}
+run_wl_nested = find_program('run-wl-nested.sh')
+foreach t: wl_protocol_tests
+  if nested_excluded.has_key(t[0])
+    continue
+  endif
+  env = environment(nested_env_base)
+  if t.length() > 2
+    foreach k, v: t[2]
+      if k == 'PATH'
+        env.prepend(k, v)
+      else
+        env.set(k, v)
+      endif
+    endforeach
+  endif
+  test('wl-' + t[0] + '-nested',
+    run_wl_nested,
+    args: [wl_test_exes[t[0]]],
+    env: env,
+    depends: [e_test_globals, e_test_host_warp],
+    suite: 'wl',
+    is_parallel: false,
+    timeout: 180,
+  )
+endforeach
+foreach t, exe: dmabuf_exes
+  test('wl-dmabuf-' + t.replace('_', '-') + '-nested',
+    run_wl_nested,
+    args: [exe],
+    env: environment(nested_env_base),
+    depends: [e_test_globals, e_test_host_warp],
+    suite: 'wl',
+    is_parallel: false,
+    timeout: 180,
+  )
+endforeach
 
 # X clients of the compositor's own Xwayland, so the xwayland module is
 # loaded as well, and the client speaks X through ecore_x. One program, run

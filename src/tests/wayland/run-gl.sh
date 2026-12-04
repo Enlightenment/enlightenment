@@ -15,6 +15,9 @@
 # engine E has to report, and every test fails if it reports another.
 #
 # Otherwise as run-nested.sh, which starts E.
+#
+# "run-gl.sh --check" only decides whether this machine can run them: it
+# exits 0 if so and 77 if not, which is what run-wl-nested.sh asks.
 
 set -eu
 
@@ -33,6 +36,10 @@ done
 if [ "$found" != "1" ]; then
     echo "run-gl.sh: skipped, no DRM render node to open" >&2
     exit 77
+fi
+
+if [ "${1:-}" = "--check" ]; then
+    exit 0
 fi
 
 unset DISPLAY WAYLAND_DISPLAY
