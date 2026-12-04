@@ -36,4 +36,4 @@ fi
 
 unset DISPLAY WAYLAND_DISPLAY
 E_TEST_BACKEND=buffer E_COMP_ENGINE=gl E_TEST_GL=1 \
-    sh "$(dirname "$0")/run-nested.sh" "$@"
+    exec sh "$(dirname "$0")/run-nested.sh" "$@"

@@ -62,11 +62,10 @@ E_LOG="$RUNDIR/enlightenment.log"
 #
 # Prints the count; kills with $1 first if given.
 procs_in_rundir() {
+    pids=$(grep -lzxF "HOME=$RUNDIR" /proc/[0-9]*/environ 2>/dev/null |
+           sed 's#/proc/\([0-9]*\)/environ#\1#') || :
     n=0
-    for env in /proc/[0-9]*/environ; do
-        grep -qxzF "HOME=$RUNDIR" "$env" 2>/dev/null || continue
-        pid=${env#/proc/}
-        pid=${pid%/environ}
+    for pid in $pids; do
         if [ -n "${1:-}" ]; then
             kill "-$1" "$pid" 2>/dev/null || :
         fi
@@ -75,27 +74,56 @@ procs_in_rundir() {
     echo "$n"
 }
 
+# Removes a directory from a process of its own, as this script may be killed
+# before it has done it: the compositor takes a moment to be gone once it was
+# killed, and a SIGKILL that follows the SIGTERM by half a second is not
+# waited for. It gives up after ten seconds.
+remove_later() {
+    setsid sh -c 'i=0; while [ -d "$1" ] && [ $i -lt 100 ]; do
+        rm -rf "$1" 2>/dev/null; i=$((i + 1)); [ -d "$1" ] && sleep 0.1; done' \
+        sh "$1" >/dev/null 2>&1 &
+}
+
+# Set when a signal ended the run: whoever sent it, meson on a timeout or the
+# user, may follow it with a SIGKILL half a second later, which the compositor
+# in its session of its own would outlive, so it is not given time to quit.
+ABORT=""
+
 cleanup() {
     status=$?
+    # A second signal, from whoever sent the first, must not cut this short.
+    trap '' INT TERM
+    if [ -n "$ABORT" ] && [ -n "${CLIENT_PID:-}" ]; then
+        kill -KILL "$CLIENT_PID" 2>/dev/null || :
+    fi
     if [ -n "$E_PID" ] && kill -0 "$E_PID" 2>/dev/null; then
-        kill -TERM "-$E_PID" 2>/dev/null || :
-        i=0
-        while [ $i -lt 20 ] && kill -0 "$E_PID" 2>/dev/null; do
-            i=$((i + 1))
-            sleep 0.1
-        done
-        kill -KILL "-$E_PID" 2>/dev/null || :
+        if [ -n "$ABORT" ]; then
+            kill -KILL "-$E_PID" 2>/dev/null || :
+            [ "${E_TEST_KEEP:-0}" = "1" ] || remove_later "$RUNDIR"
+        else
+            kill -TERM "-$E_PID" 2>/dev/null || :
+            i=0
+            while [ $i -lt 20 ] && kill -0 "$E_PID" 2>/dev/null; do
+                i=$((i + 1))
+                sleep 0.1
+            done
+            kill -KILL "-$E_PID" 2>/dev/null || :
+        fi
         wait "$E_PID" 2>/dev/null || :
     fi
 
     # Wait for the stragglers before deleting anything, or they put it back.
-    procs_in_rundir TERM >/dev/null
-    i=0
-    while [ $i -lt 50 ] && [ "$(procs_in_rundir)" != "0" ]; do
-        i=$((i + 1))
-        sleep 0.1
-    done
-    procs_in_rundir KILL >/dev/null
+    if [ -n "$ABORT" ]; then
+        procs_in_rundir KILL >/dev/null
+    else
+        procs_in_rundir TERM >/dev/null
+        i=0
+        while [ $i -lt 50 ] && [ "$(procs_in_rundir)" != "0" ]; do
+            i=$((i + 1))
+            sleep 0.1
+        done
+        procs_in_rundir KILL >/dev/null
+    fi
 
     if [ "${E_TEST_KEEP:-0}" = "1" ]; then
         echo "run-nested.sh: kept $RUNDIR (compositor log: $E_LOG)" >&2
@@ -115,15 +143,22 @@ cleanup() {
     fi
     exit $status
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'ABORT=1; exit 143' INT TERM
 
 # E_TEST_ALLOW_UNCONFIGURED_BUFFER stays unset: these tests follow xdg-shell
 # and must not be able to hide behind the wlcs relaxation.
 #
 # A process group of its own, so the compositor and whatever it forks go down
 # together. A background job of a non-interactive shell is never a group
-# leader, so setsid does not fork and $! is the compositor's pid.
-setsid sh "$COMPOSITOR" "$RUNDIR" >"$E_LOG" 2>&1 &
+# leader, so setsid does not fork and $! is the compositor's pid. Where
+# setpriv is there, the compositor is also killed when this script is, which
+# nothing else does for it if the script is killed and cannot clean up.
+if command -v setpriv >/dev/null 2>&1; then
+    setsid setpriv --pdeathsig KILL sh "$COMPOSITOR" "$RUNDIR" >"$E_LOG" 2>&1 &
+else
+    setsid sh "$COMPOSITOR" "$RUNDIR" >"$E_LOG" 2>&1 &
+fi
 E_PID=$!
 
 SOCKET=""
@@ -158,9 +193,13 @@ if [ -n "${E_TEST_APP:-}" ]; then
         E_TEST_RUNDIR="$RUNDIR" sh -c "$E_TEST_APP" >"$RUNDIR/app.log" 2>&1 &
 fi
 
+# In the background, and waited for, so that a signal is handled at once and
+# not when the client has finished.
 set +e
 XDG_RUNTIME_DIR="$RUNDIR" WAYLAND_DISPLAY="$SOCKET" E_TEST_PID="$E_PID" \
-    E_TEST_PRIVILEGES_DIR="$RUNDIR/.e/e/wayland-privileges" "$@"
+    E_TEST_PRIVILEGES_DIR="$RUNDIR/.e/e/wayland-privileges" "$@" &
+CLIENT_PID=$!
+wait "$CLIENT_PID"
 client_status=$?
 set -e
 
