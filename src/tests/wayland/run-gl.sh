@@ -11,7 +11,8 @@
 # EFL that cannot draw on a render node (E_TEST_GL_OFFSCREEN is not 1, which
 # meson sets), or there is no render node this user can open. Past that point
 # E_TEST_GL tells the client the GPU is expected, so E drawing without it is
-# a failure of the test and not a reason to skip.
+# a failure of the test and not a reason to skip: E_TEST_ENGINE names the
+# engine E has to report, and every test fails if it reports another.
 #
 # Otherwise as run-nested.sh, which starts E.
 
@@ -35,5 +36,5 @@ if [ "$found" != "1" ]; then
 fi
 
 unset DISPLAY WAYLAND_DISPLAY
-E_TEST_BACKEND=buffer E_COMP_ENGINE=gl E_TEST_GL=1 \
+E_TEST_ENGINE=gl_drm E_TEST_BACKEND=buffer E_COMP_ENGINE=gl E_TEST_GL=1 \
     exec sh "$(dirname "$0")/run-nested.sh" "$@"

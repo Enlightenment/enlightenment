@@ -314,6 +314,45 @@ _buffer_make(Tk *tk, int w, int h)
    return buf;
 }
 
+static void
+_engine_answer(void *data, struct wl_test *tester __attribute__((unused)),
+               const char *name, uint32_t gl __attribute__((unused)),
+               uint32_t dmabuf __attribute__((unused)))
+{
+   const char **answer = data;
+
+   *answer = strdup(name);
+}
+
+static const struct wl_test_listener _engine_listener =
+{
+   .engine = _engine_answer
+};
+
+/* When a runner says which engine E has to draw with, E_TEST_ENGINE, an E
+ * that fell back to another one fails every test and not only the ones that
+ * ask. Asked on a wl_test of its own, so the test's is left as it is; a
+ * compositor too old to be asked, or a test that never gets here, is not. */
+static void
+_engine_check(Tk *tk)
+{
+   const char *want = getenv("E_TEST_ENGINE");
+   const char *name = NULL;
+   struct wl_test *tester;
+
+   if ((!want) || (tk_global_version(tk, "wl_test") < 20)) return;
+   tester = tk_bind(tk, &wl_test_interface, 20);
+   if (!tester) return;
+   wl_test_add_listener(tester, &_engine_listener, &name);
+   wl_test_get_engine(tester);
+   wl_display_roundtrip(tk->disp);
+   if (!name) tk_fail(tk, "no answer to get_engine");
+   if (strcmp(name, want))
+     tk_fail(tk, "E draws with %s, and the run wants %s", name, want);
+   free((char *)name);
+   wl_test_destroy(tester);
+}
+
 Tk *
 tk_connect(const char *progname)
 {
@@ -348,6 +387,7 @@ tk_connect(const char *progname)
 
    wl_test_add_listener(tk->tester, &_test_listener, tk);
    xdg_wm_base_add_listener(tk->wm_base, &_wm_base_listener, tk);
+   _engine_check(tk);
 
    return tk;
 }
