@@ -114,6 +114,88 @@ _resolutions_calc(int w, int h)
    return mips_;
 }
 
+static Eina_Bool
+_e_wallpaper_gen_command_arg_append(Eina_Strbuf *cmd, const char *arg)
+{
+   if (!eina_strbuf_append(cmd, " '"))
+     return EINA_FALSE;
+
+   for (; *arg; arg++)
+     {
+        if (*arg == '\'')
+          {
+             if (!eina_strbuf_append(cmd, "'\\''")) return EINA_FALSE;
+          }
+        else if (!eina_strbuf_append_char(cmd, *arg))
+          return EINA_FALSE;
+     }
+
+   return eina_strbuf_append_char(cmd, '\'');
+}
+
+static Eina_Bool
+_e_wallpaper_gen_compiler_exit(void *data, int type EINA_UNUSED, void *event)
+{
+   Ecore_Exe_Event_Del *ev;
+   int *status;
+
+   ev = event;
+   status = data;
+
+   if ((!ev->exe) || (ecore_exe_data_get(ev->exe) != data))
+     return ECORE_CALLBACK_PASS_ON;
+
+   if (ev->exited) *status = ev->exit_code;
+
+   ecore_main_loop_quit();
+
+   return ECORE_CALLBACK_DONE;
+}
+
+static int
+_e_wallpaper_gen_compile(const char *edje_cc, const char *dir,
+                         const char *edc, const char *outfile)
+{
+   const char **arg;
+   Eina_Strbuf *cmd;
+   Ecore_Event_Handler *handler;
+   int status;
+
+   status = 9;
+
+   arg = (const char *[]){
+      edje_cc, "-fastdecomp", "-threads",
+      "-id", dir, "-fd", dir, "-sd", dir,
+      "-vd", dir, "-dd", dir, "-md", dir, edc, outfile, NULL
+   };
+
+   cmd = eina_strbuf_new();
+
+   if (!cmd)
+     return status;
+
+   for (; *arg; arg++)
+     {
+        if (_e_wallpaper_gen_command_arg_append(cmd, *arg)) continue;
+        eina_strbuf_free(cmd);
+
+        return status;
+     }
+
+   handler = ecore_event_handler_add(ECORE_EXE_EVENT_DEL,
+                                     _e_wallpaper_gen_compiler_exit, &status);
+
+   if (handler)
+     {
+        if (ecore_exe_pipe_run(eina_strbuf_string_get(cmd), ECORE_EXE_USE_SH, &status))
+          ecore_main_loop_begin();
+        ecore_event_handler_del(handler);
+     }
+   eina_strbuf_free(cmd);
+
+   return status;
+}
+
 EAPI int
 elm_main(int argc, char **argv)
 {
@@ -121,7 +203,7 @@ elm_main(int argc, char **argv)
    int bg_r = 64;
    int bg_g = 64;
    int bg_b = 64;
-   char dir_buf[128], img_buf[256], edc_buf[256], cmd_buf[1024], qual_buf[64];
+   char dir_buf[128], img_buf[256], edc_buf[256], qual_buf[64];
    const char *dir, *quality_string = NULL, *img_name = NULL;
    Mip *mips_ = NULL;
    int i, imw, imh, w, h, quality;
@@ -478,16 +560,8 @@ elm_main(int argc, char **argv)
            " }\n"
            "}\n");
    fclose(f);
-   if (snprintf(cmd_buf, sizeof(cmd_buf),
-                "%s -fastdecomp -threads -id %s -fd %s -sd %s -vd %s -dd %s -md %s "
-                "%s/bg.edc %s",
-                edje_cc, dir, dir, dir, dir, dir, dir,
-                dir, outfile) >= (int)sizeof(cmd_buf))
-     {
-        ret = 9;
-        goto cleanup;
-     }
-   ret = system(cmd_buf);
+   ret = _e_wallpaper_gen_compile(edje_cc, dir, edc_buf, outfile);
+
 cleanup:
    free(mips_);
    ecore_file_recursive_rm(dir);
