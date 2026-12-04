@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="19">
+  <interface name="wl_test" version="20">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -683,5 +683,20 @@
         any frame.
       </description>
     </request>
+    <request name="get_engine" since="20">
+      <description summary="ask which engine draws the canvas">
+        Answers with an engine event, so that a test that needs the GPU can
+        tell E drawing with it from E that fell back to software.
+      </description>
+    </request>
+
+    <event name="engine" since="20">
+      <arg name="name" type="string"
+           summary="the ecore_evas engine of the canvas, such as buffer or gl_drm"/>
+      <arg name="gl" type="uint"
+           summary="1 if E imports its clients' buffers with GL (e_comp->gl), 0 if not"/>
+      <arg name="dmabuf" type="uint"
+           summary="1 if E offers zwp_linux_dmabuf_v1 to clients, now or once it is set up, 0 if it never will"/>
+    </event>
   </interface>
 </protocol>

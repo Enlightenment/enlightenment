@@ -1241,6 +1241,13 @@ _wl_test_cb_render_now(struct wl_client *client EINA_UNUSED, struct wl_resource 
    ecore_evas_manual_render(e_comp->ee);
 }
 
+static void
+_wl_test_cb_get_engine(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_test_send_engine(resource, ecore_evas_engine_name_get(e_comp->ee),
+                       !!e_comp->gl, !e_comp_wl->dmabuf_disable);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1284,6 +1291,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_input_burst,
    _wl_test_cb_event_trap,
    _wl_test_cb_render_now,
+   _wl_test_cb_get_engine,
 };
 
 static void
@@ -1327,7 +1335,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 19,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 20,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

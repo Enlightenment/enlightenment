@@ -64,6 +64,7 @@ test('wl-globals',
 # third element adds to the environment the compositor runs in.
 wl_protocol_tests = [
   ['test-module', 'test_wl_test.c'],
+  ['engine', 'test_engine.c'],
   ['xdg-defunct-surfaces', 'test_xdg_defunct.c'],
   ['client-list', 'test_client_list.c'],
   ['client-action', 'test_client_action.c'],
