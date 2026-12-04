@@ -113,9 +113,27 @@ _sync_done(void *d UNUSED, struct wl_test *t UNUSED)
    sync_done = 1;
 }
 
+static struct
+{
+   int answered;
+   int x, y;
+} pointer_at;
+
+static void
+_pointer_at(void *d UNUSED, struct wl_test *t UNUSED, int32_t x, int32_t y)
+{
+   pointer_at.answered = 1;
+   pointer_at.x = x;
+   pointer_at.y = y;
+}
+
 static const struct wl_test_listener _tester_listener =
 {
-   _client_serial, _surface_info, _surface_unknown, _sync_done
+   .client_serial = _client_serial,
+   .surface_info = _surface_info,
+   .surface_unknown = _surface_unknown,
+   .sync_done = _sync_done,
+   .pointer = _pointer_at
 };
 
 static void
@@ -298,7 +316,7 @@ static const struct wl_touch_listener _touch_listener =
 
 static void
 _global_add(void *d UNUSED, struct wl_registry *reg, uint32_t id,
-            const char *iface, uint32_t version UNUSED)
+            const char *iface, uint32_t version)
 {
    if (!strcmp(iface, "wl_compositor"))
      compositor = wl_registry_bind(reg, id, &wl_compositor_interface, 4);
@@ -312,7 +330,7 @@ _global_add(void *d UNUSED, struct wl_registry *reg, uint32_t id,
         xdg_wm_base_add_listener(wm_base, &_wm_base_listener, NULL);
      }
    else if (!strcmp(iface, "wl_test"))
-     tester = wl_registry_bind(reg, id, &wl_test_interface, 1);
+     tester = wl_registry_bind(reg, id, &wl_test_interface, (version < 21) ? version : 21);
    else if (!strcmp(iface, "wl_output"))
      output_count++;
 }
@@ -398,6 +416,14 @@ _test_pointer(struct wl_surface *surface)
    if ((wl_fixed_to_int(ptr.x) != 30) || (wl_fixed_to_int(ptr.y) != 20))
      FAIL("pointer is at %d,%d in the window, expected 30,20",
           wl_fixed_to_int(ptr.x), wl_fixed_to_int(ptr.y));
+
+   wl_test_get_pointer(tester);
+   if (_tester_sync() < 0) FAIL("sync failed after get_pointer");
+   if ((!pointer_at.answered) || (pointer_at.x != WIN_X + 30) ||
+       (pointer_at.y != WIN_Y + 20))
+     FAIL("get_pointer says %d,%d after pointer_warp to %d,%d, answered %d",
+          pointer_at.x, pointer_at.y, WIN_X + 30, WIN_Y + 20,
+          pointer_at.answered);
 
    wl_test_pointer_button(tester, BTN_RIGHT, 1);
    if (_tester_sync() < 0) FAIL("sync failed after pointer_button");

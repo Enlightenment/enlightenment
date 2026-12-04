@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="20">
+  <interface name="wl_test" version="21">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -699,6 +699,20 @@
            summary="1 if E imports its clients' buffers with GL (e_comp->gl), 0 if not"/>
       <arg name="dmabuf" type="uint"
            summary="1 if E offers zwp_linux_dmabuf_v1 to clients, now or once it is set up, 0 if it never will"/>
+    </event>
+
+    <request name="get_pointer" since="21">
+      <description summary="ask where the pointer is">
+        Answers with a pointer event: where e_comp_wl_input_pointer_xy_get()
+        says the pointer is, which is where the last motion that was
+        dispatched put it, or the position of the last one posted while
+        some are still queued.
+      </description>
+    </request>
+
+    <event name="pointer" since="21">
+      <arg name="x" type="int" summary="canvas pixels"/>
+      <arg name="y" type="int" summary="canvas pixels"/>
     </event>
   </interface>
 </protocol>
