@@ -236,9 +236,9 @@ _repaint(unsigned int watch, unsigned int colour, const char *what)
    _argb_wait(watch, colour, what);
 }
 
-/* The buffer engine redraws all of its canvas every frame, so what E is
- * told is the whole screen: it has to cover the patch, and be within the
- * zone, which is the screen. */
+/* What E is told has to cover the patch, and be within the zone, which is
+ * the screen: what the canvas says changed, which an engine that redraws all
+ * its canvas every frame says is the whole screen. */
 static void
 _damage_check(Rect r, int screen_w, int screen_h, const char *what)
 {
@@ -253,6 +253,46 @@ _damage_check(Rect r, int screen_w, int screen_h, const char *what)
        (r.y + r.h > screen_h))
      tk_fail(ctx.tk, "%s: damage %d,%d %dx%d is outside the %dx%d zone",
              what, r.x, r.y, r.w, r.h, screen_w, screen_h);
+}
+
+/* A listener added once the canvas has drawn has no frame to be relative to:
+ * the first frame it is told of, though only the patch was repainted, is the
+ * whole zone. The damage a listener keeps is the union of its frames, so
+ * only a frame that came alone can be told apart: try again, with a new
+ * listener, if another one followed. */
+static void
+_late_listener_first_frame(void)
+{
+   static const unsigned int colours[] = { COLOR_A, COLOR_B, COLOR_C };
+   double end = tk_now() + tk_wait_seconds();
+   unsigned int id, w, h;
+   Frames f;
+   Rect r;
+
+   for (id = 10; id < 14; id++)
+     {
+        _quiesce(1, "before a late listener");
+        _listen(id, 0, _sample_x(), _sample_y());
+        _paint(colours[id % 3], 0);
+        while (!(f = _frames_get(id)).count)
+          {
+             if (tk_now() > end) tk_fail(ctx.tk, "the late listener got no frame");
+             tk_sync(ctx.tk);
+          }
+        tk_sync(ctx.tk);
+        f = _frames_get(id);
+        w = f.pixels_w;
+        h = f.pixels_h;
+        r = _damage_take(id);
+        wl_test_frame_unlisten(ctx.tester, id);
+        if (f.count != 1) continue;
+        if ((r.x != 0) || (r.y != 0) || (r.w != (int)w) || (r.h != (int)h))
+          tk_fail(ctx.tk, "the first frame of a listener added after the "
+                  "canvas drew damages %d,%d %dx%d, wanted the zone 0,0 %ux%u",
+                  r.x, r.y, r.w, r.h, w, h);
+        return;
+     }
+   tk_fail(ctx.tk, "no frame of a late listener came alone");
 }
 
 static void
@@ -403,6 +443,7 @@ main(void)
      tk_fail(tk, "E rendered %u frames with nothing changing",
              ctx.frames.count - before);
 
+   _late_listener_first_frame();
    _two_listeners();
    _removed_from_callback();
    _resized(top, f.pixels_w, f.pixels_h);

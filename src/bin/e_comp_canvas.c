@@ -1109,6 +1109,11 @@ struct _E_Comp_Canvas_Frame_Listener
 {
    E_Comp_Canvas_Frame_Cb cb;
    const void *data;
+   /* The zones, by number, this listener was told of already, as of the
+    * generation of the zones. A zone it was not told of has no earlier frame
+    * to be relative to: its first frame damages the whole zone. */
+   uint64_t zones_told;
+   unsigned int generation;
    Eina_Bool deleted : 1;
 };
 
@@ -1126,8 +1131,89 @@ static int _e_comp_canvas_frame_walking = 0;
 static Eina_Rectangle *_e_comp_canvas_frame_rects = NULL;
 static unsigned int _e_comp_canvas_frame_rects_size = 0;
 
+#define E_COMP_CANVAS_FRAME_ZONES 64
+/* The zones as the last frame found them. When any of them, or the set,
+ * differs, the generation changes, and every listener is told of every zone
+ * whole again: what it kept of a zone that moved, was resized or was
+ * renumbered is not what its damage is relative to any more. */
+static struct
+{
+   E_Zone *zone;
+   int num;
+   Eina_Rectangle rect;
+} _e_comp_canvas_frame_zones[E_COMP_CANVAS_FRAME_ZONES];
+static unsigned int _e_comp_canvas_frame_zones_count = 0;
+static unsigned int _e_comp_canvas_frame_generation = 1;
+
 static void
 _e_comp_canvas_frame_render_post(void *data EINA_UNUSED, Evas *e EINA_UNUSED, void *event_info);
+
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+/* The frame the GL canvas gave and the render-post that follows has not
+ * handed to the listeners yet. The canvas gives it from its flush, before
+ * the canvas calls the render-post callbacks, and it goes back at the end of
+ * that render-post. */
+static Ecore_Evas_Gl_Drm_Frame *_e_comp_canvas_gl_frame = NULL;
+/* What changed since the frame given to this consumer before, as the canvas
+ * says, which is not what Evas redrew in this render: the first frame after
+ * the callbacks are set, and one after a render that was held back, cover
+ * more. */
+static Eina_Rectangle *_e_comp_canvas_gl_damage = NULL;
+static unsigned int _e_comp_canvas_gl_damage_count = 0;
+/* A frame the canvas drew was not told to the listeners, so what the next
+ * one reports is relative to a frame they never saw: it is the whole canvas. */
+static Eina_Bool _e_comp_canvas_gl_lost = EINA_FALSE;
+
+static Eina_Bool
+_e_comp_canvas_gl_offscreen_is(void)
+{
+   return !!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN);
+}
+
+static void
+_e_comp_canvas_gl_frame_release(void)
+{
+   if (!_e_comp_canvas_gl_frame) return;
+   ecore_evas_gl_drm_frame_release(_e_comp_canvas_gl_frame);
+   _e_comp_canvas_gl_frame = NULL;
+}
+
+static void
+_e_comp_canvas_gl_frame_cb(void *data EINA_UNUSED, Ecore_Evas *ee EINA_UNUSED,
+                           Ecore_Evas_Gl_Drm_Frame *frame,
+                           const Eina_Rectangle *damage,
+                           unsigned int damage_count)
+{
+   Eina_Rectangle whole = { 0, 0, 0, 0 };
+   Eina_Rectangle *rects;
+
+   if (_e_comp_canvas_gl_frame)
+     {
+        ERR("a frame of the GL canvas was not given back before the next");
+        _e_comp_canvas_gl_frame_release();
+        _e_comp_canvas_gl_lost = EINA_TRUE;
+     }
+   if (_e_comp_canvas_gl_lost || (!damage_count))
+     {
+        ecore_evas_gl_drm_frame_size_get(frame, &whole.w, &whole.h);
+        damage = &whole;
+        damage_count = 1;
+     }
+   rects = realloc(_e_comp_canvas_gl_damage, damage_count * sizeof(Eina_Rectangle));
+   if (!rects)
+     {
+        ERR("out of memory keeping the damage of a frame");
+        ecore_evas_gl_drm_frame_release(frame);
+        _e_comp_canvas_gl_lost = EINA_TRUE;
+        return;
+     }
+   _e_comp_canvas_gl_lost = EINA_FALSE;
+   _e_comp_canvas_gl_damage = rects;
+   memcpy(rects, damage, damage_count * sizeof(Eina_Rectangle));
+   _e_comp_canvas_gl_damage_count = damage_count;
+   _e_comp_canvas_gl_frame = frame;
+}
+#endif
 
 static void
 _e_comp_canvas_frame_listeners_purge(void)
@@ -1149,6 +1235,44 @@ _e_comp_canvas_frame_listeners_purge(void)
    if (e_comp && e_comp->evas)
      evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
                                   _e_comp_canvas_frame_render_post, NULL);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   _e_comp_canvas_gl_frame_release();
+   E_FREE_FUNC(_e_comp_canvas_gl_damage, free);
+   _e_comp_canvas_gl_damage_count = 0;
+   _e_comp_canvas_gl_lost = EINA_FALSE;
+   if (e_comp && e_comp->ee && _e_comp_canvas_gl_offscreen_is())
+     ecore_evas_gl_drm_frame_callbacks_set(e_comp->ee, NULL, NULL, NULL);
+#endif
+}
+
+static void
+_e_comp_canvas_frame_zones_check(void)
+{
+   E_Zone *zone;
+   Eina_List *l;
+   unsigned int i = 0, count = eina_list_count(e_comp->zones);
+   Eina_Bool changed = (count != _e_comp_canvas_frame_zones_count);
+
+   _e_comp_canvas_frame_zones_count = count;
+   EINA_LIST_FOREACH(e_comp->zones, l, zone)
+     {
+        if (i >= E_COMP_CANVAS_FRAME_ZONES) break;
+        if ((_e_comp_canvas_frame_zones[i].zone != zone) ||
+            (_e_comp_canvas_frame_zones[i].num != zone->num) ||
+            (_e_comp_canvas_frame_zones[i].rect.x != zone->x) ||
+            (_e_comp_canvas_frame_zones[i].rect.y != zone->y) ||
+            (_e_comp_canvas_frame_zones[i].rect.w != zone->w) ||
+            (_e_comp_canvas_frame_zones[i].rect.h != zone->h))
+          {
+             changed = EINA_TRUE;
+             _e_comp_canvas_frame_zones[i].zone = zone;
+             _e_comp_canvas_frame_zones[i].num = zone->num;
+             EINA_RECTANGLE_SET(&_e_comp_canvas_frame_zones[i].rect, zone->x,
+                                zone->y, zone->w, zone->h);
+          }
+        i++;
+     }
+   if (changed) _e_comp_canvas_frame_generation++;
 }
 
 /* canvas holds count rectangles in canvas coordinates; clipped is room for
@@ -1158,8 +1282,13 @@ _e_comp_canvas_frame_zone_walk(E_Zone *zone, const Eina_Rectangle *canvas,
                                Eina_Rectangle *clipped, unsigned int count)
 {
    E_Comp_Canvas_Frame frame = { zone, clipped, 0 };
-   E_Comp_Canvas_Frame_Listener *listener;
    Eina_Rectangle zone_rect = { zone->x, zone->y, zone->w, zone->h };
+   Eina_Rectangle canvas_rect = { 0, 0, e_comp->w, e_comp->h };
+   Eina_Rectangle whole = zone_rect;
+   E_Comp_Canvas_Frame whole_frame = { zone, &whole, 1 };
+   E_Comp_Canvas_Frame_Listener *listener;
+   /* A zone past the 64th is always told whole, which is only wasteful. */
+   uint64_t told = (zone->num < 64) ? (1ULL << zone->num) : 0;
    Eina_List *l;
    unsigned int i;
 
@@ -1174,11 +1303,27 @@ _e_comp_canvas_frame_zone_walk(E_Zone *zone, const Eina_Rectangle *canvas,
      }
    if (!frame.count) return;
 
+   /* The part of the zone that is on the canvas, as the damage always is. */
+   eina_rectangle_intersection(&whole, &canvas_rect);
+   whole.x -= zone->x;
+   whole.y -= zone->y;
+
    _e_comp_canvas_frame_walking++;
    EINA_LIST_FOREACH(_e_comp_canvas_frame_listeners, l, listener)
      {
         if (listener->deleted) continue;
-        listener->cb((void *)listener->data, &frame);
+        if (listener->generation != _e_comp_canvas_frame_generation)
+          {
+             listener->generation = _e_comp_canvas_frame_generation;
+             listener->zones_told = 0;
+          }
+        if (told && (listener->zones_told & told))
+          {
+             listener->cb((void *)listener->data, &frame);
+             continue;
+          }
+        listener->zones_told |= told;
+        listener->cb((void *)listener->data, &whole_frame);
      }
    _e_comp_canvas_frame_walking--;
 }
@@ -1190,11 +1335,33 @@ _e_comp_canvas_frame_render_post(void *data EINA_UNUSED, Evas *e EINA_UNUSED, vo
    Eina_Rectangle *area;
    Eina_List *l;
    E_Zone *zone;
-   unsigned int count = 0, wanted;
+   unsigned int count = 0, wanted, n;
 
-   if (!post->updated_area) return;
+   n = post->updated_area ? eina_list_count(post->updated_area) : 0;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   if (_e_comp_canvas_gl_offscreen_is())
+     {
+        /* A render that drew something and has no frame to read: the
+         * listeners hear of nothing, and the next frame they hear of is
+         * whole. One that drew nothing has no frame either, and loses
+         * nothing. */
+        if (!_e_comp_canvas_gl_frame)
+          {
+             if (post->updated_area) _e_comp_canvas_gl_lost = EINA_TRUE;
+             return;
+          }
+        n = _e_comp_canvas_gl_damage_count;
+     }
+#endif
+   if (!n)
+     {
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+        _e_comp_canvas_gl_frame_release();
+#endif
+        return;
+     }
 
-   wanted = 2 * eina_list_count(post->updated_area);
+   wanted = 2 * n;
    if (wanted > _e_comp_canvas_frame_rects_size)
      {
         Eina_Rectangle *rects = realloc(_e_comp_canvas_frame_rects,
@@ -1203,17 +1370,34 @@ _e_comp_canvas_frame_render_post(void *data EINA_UNUSED, Evas *e EINA_UNUSED, vo
         if (!rects)
           {
              ERR("out of memory telling listeners about a frame");
+             _e_comp_canvas_frame_generation++;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+             _e_comp_canvas_gl_frame_release();
+#endif
              return;
           }
         _e_comp_canvas_frame_rects = rects;
         _e_comp_canvas_frame_rects_size = wanted;
      }
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   if (_e_comp_canvas_gl_frame)
+     {
+        memcpy(_e_comp_canvas_frame_rects, _e_comp_canvas_gl_damage,
+               n * sizeof(Eina_Rectangle));
+        count = n;
+     }
+   else
+#endif
    EINA_LIST_FOREACH(post->updated_area, l, area)
      _e_comp_canvas_frame_rects[count++] = *area;
 
+   _e_comp_canvas_frame_zones_check();
    EINA_LIST_FOREACH(e_comp->zones, l, zone)
      _e_comp_canvas_frame_zone_walk(zone, _e_comp_canvas_frame_rects,
                                     _e_comp_canvas_frame_rects + count, count);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   _e_comp_canvas_gl_frame_release();
+#endif
    if (!_e_comp_canvas_frame_walking) _e_comp_canvas_frame_listeners_purge();
 }
 
@@ -1229,9 +1413,18 @@ e_comp_canvas_frame_listener_add(E_Comp_Canvas_Frame_Cb cb, const void *data)
    if (!listener) return NULL;
    listener->cb = cb;
    listener->data = data;
+   listener->generation = _e_comp_canvas_frame_generation;
    if (!_e_comp_canvas_frame_listeners)
-     evas_event_callback_add(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
-                             _e_comp_canvas_frame_render_post, NULL);
+     {
+        evas_event_callback_add(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
+                                _e_comp_canvas_frame_render_post, NULL);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+        if (_e_comp_canvas_gl_offscreen_is())
+          ecore_evas_gl_drm_frame_callbacks_set(e_comp->ee,
+                                                _e_comp_canvas_gl_frame_cb,
+                                                NULL, NULL);
+#endif
+     }
    _e_comp_canvas_frame_listeners =
      eina_list_append(_e_comp_canvas_frame_listeners, listener);
    return listener;
@@ -1293,4 +1486,47 @@ e_comp_canvas_frame_pixels_get(const E_Comp_Canvas_Frame *frame, const void **pi
    if (h) *h = zone->h;
    if (stride) *stride = info->info.dest_buffer_row_bytes;
    return EINA_TRUE;
+}
+
+E_API Eina_Bool
+e_comp_canvas_frame_dmabuf_get(const E_Comp_Canvas_Frame *frame, E_Comp_Canvas_Frame_Dmabuf *dmabuf)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   Ecore_Evas_Gl_Drm_Dmabuf out;
+   const E_Zone *zone;
+   unsigned int i;
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(frame, EINA_FALSE);
+   EINA_SAFETY_ON_NULL_RETURN_VAL(dmabuf, EINA_FALSE);
+   if (!_e_comp_canvas_gl_frame) return EINA_FALSE;
+   if (!ecore_evas_gl_drm_frame_dmabuf_get(_e_comp_canvas_gl_frame, &out))
+     return EINA_FALSE;
+
+   zone = frame->zone;
+   if ((zone->x < 0) || (zone->y < 0) || (zone->x + zone->w > out.w) ||
+       (zone->y + zone->h > out.h))
+     {
+        for (i = 0; i < out.plane_count; i++) close(out.fd[i]);
+        return EINA_FALSE;
+     }
+
+   dmabuf->modifier = out.modifier;
+   for (i = 0; i < 4; i++)
+     {
+        dmabuf->fd[i] = out.fd[i];
+        dmabuf->stride[i] = out.stride[i];
+        dmabuf->offset[i] = out.offset[i];
+     }
+   dmabuf->buffer_id = ecore_evas_gl_drm_frame_buffer_id_get(_e_comp_canvas_gl_frame);
+   dmabuf->format = out.format;
+   dmabuf->w = out.w;
+   dmabuf->h = out.h;
+   EINA_RECTANGLE_SET(&dmabuf->zone, zone->x, zone->y, zone->w, zone->h);
+   dmabuf->plane_count = out.plane_count;
+   return EINA_TRUE;
+#else
+   (void)frame;
+   (void)dmabuf;
+   return EINA_FALSE;
+#endif
 }

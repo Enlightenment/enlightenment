@@ -9,6 +9,9 @@
  * need updating when they move. Keep the surface area small.
  */
 #include "e.h"
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include "wl-test-server-protocol.h"
 
 E_API E_Module_Api e_modapi = { E_MODULE_API_VERSION, "Wl_Test" };
@@ -350,6 +353,56 @@ _wl_test_cb_key_modified(struct wl_client *client EINA_UNUSED, struct wl_resourc
    e_comp_wl_input_keyboard_event_generate(keyname, modifiers, !pressed);
 }
 
+/* DRM_FORMAT_XRGB8888 and DRM_FORMAT_MOD_LINEAR, of drm_fourcc.h, which the
+ * build does not need otherwise. */
+#define WL_TEST_DRM_XRGB8888 0x34325258
+#define WL_TEST_DRM_MOD_LINEAR 0
+
+static void
+_wl_test_dmabuf_close(E_Comp_Canvas_Frame_Dmabuf *dmabuf)
+{
+   unsigned int i;
+
+   for (i = 0; i < dmabuf->plane_count; i++) close(dmabuf->fd[i]);
+}
+
+/* The pixel at x,y of the canvas, as 0xAARRGGBB with an opaque alpha, of a
+ * linear XRGB8888 dmabuf. EINA_FALSE if it is not one, or cannot be mapped. */
+static Eina_Bool
+_wl_test_dmabuf_pixel(const E_Comp_Canvas_Frame_Dmabuf *dmabuf, int x, int y,
+                      unsigned int *argb)
+{
+   struct dma_buf_sync sync = { 0 };
+   const unsigned char *map, *pixel;
+   size_t size;
+
+   if ((dmabuf->format != WL_TEST_DRM_XRGB8888) ||
+       (dmabuf->modifier != WL_TEST_DRM_MOD_LINEAR) ||
+       (dmabuf->plane_count != 1) || (x < 0) || (y < 0) ||
+       (x >= dmabuf->w) || (y >= dmabuf->h))
+     return EINA_FALSE;
+
+   size = dmabuf->offset[0] + ((size_t)dmabuf->stride[0] * dmabuf->h);
+   map = mmap(NULL, size, PROT_READ, MAP_SHARED, dmabuf->fd[0], 0);
+   if (map == MAP_FAILED) return EINA_FALSE;
+
+   sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
+   if (ioctl(dmabuf->fd[0], DMA_BUF_IOCTL_SYNC, &sync))
+     {
+        ERR("wl_test: cannot wait for the GPU to finish a frame");
+        munmap((void *)map, size);
+        return EINA_FALSE;
+     }
+   /* The bytes of XRGB8888 in memory are blue, green, red, unused. */
+   pixel = map + dmabuf->offset[0] + ((size_t)y * dmabuf->stride[0]) + ((size_t)x * 4);
+   *argb = 0xff000000 | (pixel[2] << 16) | (pixel[1] << 8) | pixel[0];
+   sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+   if (ioctl(dmabuf->fd[0], DMA_BUF_IOCTL_SYNC, &sync))
+     ERR("wl_test: cannot end the read of a frame");
+   munmap((void *)map, size);
+   return EINA_TRUE;
+}
+
 typedef struct
 {
    Evas_Object *snapshot;
@@ -628,13 +681,47 @@ _wl_test_frame_listener_free(Wl_Test_Frame_Listener *fl)
    free(fl);
 }
 
+/* What e_comp_canvas_frame_pixels_get() says of the frame, or, where it
+ * cannot, the dmabuf of a GL frame mapped: whether the pixels could be read,
+ * the size of the zone, the stride of the canvas and the pixel x,y of the
+ * zone, 0 outside it. */
+static Eina_Bool
+_wl_test_frame_pixel(const E_Comp_Canvas_Frame *frame, int x, int y,
+                     int *w, int *h, int *stride, unsigned int *argb)
+{
+   E_Comp_Canvas_Frame_Dmabuf dmabuf;
+   const void *pixels;
+   Eina_Bool ok, inside;
+
+   *argb = 0;
+   if (e_comp_canvas_frame_pixels_get(frame, &pixels, w, h, stride))
+     {
+        if ((x >= 0) && (y >= 0) && (x < *w) && (y < *h))
+          *argb = *(const unsigned int *)((const unsigned char *)pixels +
+                                          (y * *stride) + (x * 4));
+        return EINA_TRUE;
+     }
+
+   if (!e_comp_canvas_frame_dmabuf_get(frame, &dmabuf)) return EINA_FALSE;
+   *w = dmabuf.zone.w;
+   *h = dmabuf.zone.h;
+   *stride = dmabuf.stride[0];
+   inside = (x >= 0) && (y >= 0) && (x < *w) && (y < *h);
+   /* Outside the zone the pixel is not read, but the dmabuf must still be
+    * readable for the caller to be told so. */
+   ok = _wl_test_dmabuf_pixel(&dmabuf, dmabuf.zone.x + (inside ? x : 0),
+                              dmabuf.zone.y + (inside ? y : 0), argb);
+   if (!inside) *argb = 0;
+   _wl_test_dmabuf_close(&dmabuf);
+   return ok;
+}
+
 static void
 _wl_test_cb_frame(void *data, const E_Comp_Canvas_Frame *frame)
 {
    Wl_Test_Frame_Listener *fl = data, *other;
    Wl_Test_Frame_Zone *fz;
    const Eina_Rectangle *damage;
-   const void *pixels;
    unsigned int i, count;
    E_Zone *zone = e_comp_canvas_frame_zone_get(frame);
 
@@ -649,14 +736,10 @@ _wl_test_cb_frame(void *data, const E_Comp_Canvas_Frame *frame)
         else fz->damage = damage[i];
      }
 
-   fz->argb = 0;
    fz->pixels_w = fz->pixels_h = fz->pixels_stride = 0;
-   fz->pixels_ok = e_comp_canvas_frame_pixels_get(frame, &pixels, &fz->pixels_w,
-                                           &fz->pixels_h, &fz->pixels_stride);
-   if (fz->pixels_ok && (fl->x >= 0) && (fl->y >= 0) &&
-       (fl->x < fz->pixels_w) && (fl->y < fz->pixels_h))
-     fz->argb = *(const unsigned int *)((const unsigned char *)pixels +
-                                        (fl->y * fz->pixels_stride) + (fl->x * 4));
+   fz->pixels_ok = _wl_test_frame_pixel(frame, fl->x, fl->y, &fz->pixels_w,
+                                        &fz->pixels_h, &fz->pixels_stride,
+                                        &fz->argb);
 
    if (fl->stamps_watch)
      {

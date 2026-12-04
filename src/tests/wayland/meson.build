@@ -141,6 +141,7 @@ wl_protocol_tests = [
   ['input-ack', 'test_input_ack.c'],
   ['frame-listener', 'test_frame_listener.c'],
   ['frame-listener-zones', 'test_frame_listener_zones.c'],
+  ['frame-release', 'test_frame_release.c'],
   ['headless-fullscreen', 'test_headless_fullscreen.c'],
   ['headless-saver', 'test_headless_saver.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '0.1'}],
@@ -148,11 +149,13 @@ wl_protocol_tests = [
 
 tk_src = files('e_wl_testkit.c')
 
+wl_test_exes = {}
 foreach t: wl_protocol_tests
   exe = executable('test_wl_' + t[0].underscorify(),
     [t[1], tk_src, test_proto_src],
     dependencies: [dependency('wayland-client')],
   )
+  wl_test_exes += {t[0]: exe}
   env = wl_test_env
   if t.length() > 2
     env = environment({'E_TEST_COMPOSITOR': e_test_compositor})
@@ -187,17 +190,20 @@ gl_env.set('E_TEST_GL_OFFSCREEN',
 
 run_gl = find_program('run-gl.sh')
 
-test('wl-engine-gl',
-  run_gl,
-  args: [executable('test_wl_engine_gl',
-    ['test_engine.c', tk_src, test_proto_src],
-    dependencies: [dependency('wayland-client')],
-  )],
-  env: gl_env,
-  suite: 'gl',
-  is_parallel: false,
-  timeout: 120,
-)
+# The tests that run on both engines, again on GL. The canvas of a GL frame
+# is a dmabuf, and the frame listener and a resized output work through it.
+foreach name : ['engine', 'frame-listener', 'frame-listener-zones',
+                'frame-release',
+                'virtual-output', 'virtual-output-zones']
+  test('wl-' + name + '-gl',
+    run_gl,
+    args: [wl_test_exes[name]],
+    env: gl_env,
+    suite: 'gl',
+    is_parallel: false,
+    timeout: 120,
+  )
+endforeach
 
 dep_gbm = dependency('gbm', required: false)
 if dep_gbm.found()

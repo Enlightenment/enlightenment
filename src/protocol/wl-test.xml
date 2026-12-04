@@ -437,11 +437,12 @@
     <request name="frame_listen" since="16">
       <description summary="listen to the frames E renders">
         Adds a frame listener, numbered by the client, through
-        e_comp_frame_listener_add(). From then on it keeps, for every zone,
-        how many frames it was told about, the bounding box of their damage
-        since the last get_frames, and what e_comp_frame_pixels_get() made
-        of the last one. A listener belongs to the connection that made it
-        and goes with it.
+        e_comp_canvas_frame_listener_add(). From then on it keeps, for every
+        zone, how many frames it was told about, the bounding box of their
+        damage since the last get_frames, and what
+        e_comp_canvas_frame_pixels_get() made of the last one, or, for the
+        frame of a GL canvas, e_comp_canvas_frame_dmabuf_get() mapped. A
+        listener belongs to the connection that made it and goes with it.
       </description>
       <arg name="id" type="uint" summary="number of the listener, chosen by the client"/>
       <arg name="remove_id" type="uint"

@@ -1,6 +1,7 @@
 #ifdef E_TYPEDEFS
 
 typedef struct _E_Comp_Canvas_Frame E_Comp_Canvas_Frame;
+typedef struct _E_Comp_Canvas_Frame_Dmabuf E_Comp_Canvas_Frame_Dmabuf;
 typedef struct _E_Comp_Canvas_Frame_Listener E_Comp_Canvas_Frame_Listener;
 typedef void (*E_Comp_Canvas_Frame_Cb)(void *data, const E_Comp_Canvas_Frame *frame);
 
@@ -9,6 +10,11 @@ typedef void (*E_Comp_Canvas_Frame_Cb)(void *data, const E_Comp_Canvas_Frame *fr
 #define E_COMP_CANVAS_H
 
 extern E_API int E_EVENT_COMPOSITOR_UPDATE;
+
+/* The ecore_evas data key under which a backend that made its canvas with
+ * ecore_evas_gl_drm_offscreen_new() says so, with any non-NULL value, so
+ * that frame listeners can be given its frames. */
+#define E_COMP_CANVAS_GL_OFFSCREEN "e_comp_canvas_gl_offscreen"
 
 E_API Eina_Bool e_comp_canvas_init(int w, int h);
 EINTERN void e_comp_canvas_clear(void);
@@ -49,8 +55,11 @@ EINTERN void e_comp_canvas_intercept(void);
  * may or may not be called for the frame in progress.
  *
  * The frame and everything reached through it belong to E and are valid
- * only inside cb. Do not draw, move or resize anything from cb: the canvas
- * is still in its render-post.
+ * only inside cb, on every engine: a consumer that needs the pixels later
+ * copies them out. That is what lets E give a GL frame back to the GPU
+ * canvas, exactly once, as soon as the last listener has seen it, whichever
+ * the listeners do. Do not draw, move or resize anything from cb: the
+ * canvas is still in its render-post.
  *
  * Returns NULL if cb is NULL or there is no canvas. data is handed to cb
  * unchanged and never written through.
@@ -65,16 +74,23 @@ E_API E_Zone *e_comp_canvas_frame_zone_get(const E_Comp_Canvas_Frame *frame);
  * relative to its top-left corner: an array of *count entries, never empty,
  * owned by E and reused by the next frame. count may be NULL.
  *
- * What a frame reports is what the engine says it redrew. The buffer
- * engine redraws its whole canvas every frame, so on the headless backend
- * the damage is currently the whole zone each time; do not rely on that,
- * or on its being tighter elsewhere. */
+ * The damage is relative to the frame the listener was told of before for
+ * this zone, so that a consumer that keeps a copy of the zone and updates
+ * only the damaged rectangles keeps it right: for the first frame a
+ * listener is told of in a zone it covers all of the zone that is on the
+ * canvas, whenever the listener was added, and so does the frame that
+ * follows a zone being added, removed, moved, resized or renumbered, in
+ * every zone, and the one that follows a GL canvas that could not render or
+ * was resized. It may cover more than changed, up to the whole zone each
+ * time, as the buffer engine of an EFL before 1.30 does: do not rely on its
+ * being tighter. */
 E_API const Eina_Rectangle *e_comp_canvas_frame_damage_get(const E_Comp_Canvas_Frame *frame, unsigned int *count);
 
 /* The pixels of the zone, for a canvas the CPU renders into memory E can
  * read: today only the buffer engine of the headless wl_buffer backend.
  * Returns EINA_FALSE, and writes nothing, on every other engine (X11
- * software and GL, wl_drm, ...), when the buffer is not one of the
+ * software and GL, wl_drm, and the GL canvas of the headless backend, which
+ * e_comp_canvas_frame_dmabuf_get() reads), when the buffer is not one of the
  * engine's 32-bit ARGB and RGB depths, and when the zone is not inside the
  * canvas. It does not render.
  *
@@ -88,6 +104,59 @@ E_API const Eina_Rectangle *e_comp_canvas_frame_damage_get(const E_Comp_Canvas_F
  */
 E_API Eina_Bool e_comp_canvas_frame_pixels_get(const E_Comp_Canvas_Frame *frame, const void **pixels,
                                                int *w, int *h, int *stride);
+
+/* How a frame of a GL canvas is laid out as a dmabuf, as
+ * ecore_evas_gl_drm_frame_dmabuf_get() gives it for the whole canvas, and
+ * where the zone of the frame is in it. */
+struct _E_Comp_Canvas_Frame_Dmabuf
+{
+   uint64_t modifier; /* the DRM format modifier of every plane: linear */
+   uint64_t buffer_id; /* names the buffer, never zero: see below */
+   int fd[4]; /* the descriptor of each plane, -1 for those past plane_count */
+   unsigned int stride[4]; /* the bytes between two rows of each plane */
+   unsigned int offset[4]; /* the bytes from the start of the dmabuf to each plane */
+   unsigned int format; /* a DRM fourcc, XRGB8888 */
+   int w, h; /* the canvas, in pixels */
+   Eina_Rectangle zone; /* the zone of the frame inside the canvas, in pixels */
+   unsigned int plane_count;
+};
+
+/* The frame of a canvas the GPU draws, as a dmabuf: today only the GL canvas
+ * that the headless wl_buffer backend makes when the compositor engine is GL
+ * and EFL has ecore_evas_gl_drm_offscreen_new() (EFL 1.30, not released
+ * yet; configure detects it). Returns EINA_FALSE, and writes nothing, on
+ * every other engine (including the buffer engine, which
+ * e_comp_canvas_frame_pixels_get() reads), when E is built against an EFL
+ * without it, when the zone is not inside the canvas, and when the buffer
+ * cannot be exported.
+ *
+ * The buffer holds the whole canvas; zone says where the zone of the frame
+ * is in it. Pixels are XRGB8888, so the alpha byte carries no information.
+ *
+ * The frames are linear, a single plane, so that they can be mapped and read
+ * row by row: that costs the GPU some speed, and is the layout every
+ * consumer can take. A consumer that would import them into a device and
+ * wants the layout the GPU likes best is not served yet: the canvas is made
+ * before any consumer exists, and there is no user to design that for.
+ *
+ * Each call makes new descriptors, which the caller closes, plane_count of
+ * them. They stay valid after cb returns, but the buffer is only the frame
+ * inside cb: E gives it back to the canvas then, which draws in it again.
+ * Read it inside cb, or copy it. The GPU may still be drawing when cb runs
+ * and no fence goes with the frame: a consumer that maps the dmabuf brackets
+ * each read with DMA_BUF_IOCTL_SYNC of <linux/dma-buf.h>, start and end,
+ * which waits for it. Exporting is not free: ask once per frame and zone.
+ *
+ * The canvas draws in a few buffers in turn (four with Mesa). buffer_id is
+ * the same for the same buffer and is never used for another one, so a
+ * consumer that imports the frames keeps each import under it and reuses it,
+ * instead of importing every frame. It stops meaning anything when the
+ * buffer is destroyed, which happens when the canvas is resized or freed.
+ * EFL tells its consumer then; E does not hand that on, as no module keeps
+ * imports yet. One that does needs that notification to drop an import whose
+ * buffer is gone, and it is what is missing here; until then an import left
+ * behind is only wasted memory, since an id never comes back. */
+E_API Eina_Bool e_comp_canvas_frame_dmabuf_get(const E_Comp_Canvas_Frame *frame, E_Comp_Canvas_Frame_Dmabuf *dmabuf);
 
 /* the following functions are used for adjusting root window coordinates
  * to/from canvas coordinates.

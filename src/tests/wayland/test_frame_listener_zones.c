@@ -212,6 +212,26 @@ main(void)
    _paint(shm, surface, OTHER_COLOR);
    _color_wait(tester, 9, 0, OTHER_COLOR, "a listener added after the last one left");
 
+   /* A zone added to a canvas that keeps its size changes the zones that
+    * are there: what a listener kept of them is not what its damage is
+    * relative to, so the frames after it cover each zone whole again. Asking
+    * a listener forgets its damage, so another one watches for the window
+    * and this one is asked once. */
+   wl_test_frame_listen(tester, 11, 0, win_x + 10, win_y + 10);
+   tk_sync(tk);
+   _color_wait(tester, 11, 0, OTHER_COLOR, "before another zone is added");
+   tk_settle(tk);
+   _frames_get(tester, 9, 0);
+   wl_test_zone_add(tester, 0, 300, ZONE_W, ZONE_H);
+   tk_settle(tk);
+   _paint(shm, surface, PATCH_COLOR);
+   _color_wait(tester, 11, 0, PATCH_COLOR, "after another zone is added");
+   f = _frames_get(tester, 9, 0);
+   if ((f.x != 0) || (f.y != 0) || (f.w != f.pixels_w) || (f.h != f.pixels_h))
+     tk_fail(tk, "the frames after a zone was added damage %d,%d %dx%d, "
+             "wanted the whole zone 0,0 %dx%d", f.x, f.y, f.w, f.h,
+             f.pixels_w, f.pixels_h);
+
    tk_toplevel_del(top);
    tk_disconnect(tk);
    printf(PROG ": ok\n");
