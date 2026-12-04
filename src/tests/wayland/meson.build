@@ -172,24 +172,46 @@ foreach t: wl_protocol_tests
   )
 endforeach
 
-# Drawing a client's dmabuf takes a GL canvas on a real GPU, which no backend
-# above has: run-gl.sh nests E in a headless Weston, and skips without one.
-# gbm is only used to make the buffers.
+# Tests that need E to draw with GL on a DRM render node, which run-gl.sh
+# provides on E's headless backend and skips without. It tells the tests
+# when the GPU is expected, so that E not using it fails them. gbm is only
+# used to make the buffers of the dmabuf tests.
+#
+# They run one at a time: a GL canvas takes a few seconds to come up, and
+# with many compositors starting together on a busy machine that can outlast
+# the 10 seconds E's main loop watchdog allows, which exits E.
+gl_env = environment()
+gl_env.set('E_TEST_COMPOSITOR', e_test_compositor)
+gl_env.set('E_TEST_GL_OFFSCREEN',
+           config_h.has('HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN') ? '1' : '0')
+
+run_gl = find_program('run-gl.sh')
+
+test('wl-engine-gl',
+  run_gl,
+  args: [executable('test_wl_engine_gl',
+    ['test_engine.c', tk_src, test_proto_src],
+    dependencies: [dependency('wayland-client')],
+  )],
+  env: gl_env,
+  suite: 'gl',
+  is_parallel: false,
+  timeout: 120,
+)
+
 dep_gbm = dependency('gbm', required: false)
 if dep_gbm.found()
   foreach t : ['alpha', 'reuse', 'format_check']
     test('wl-dmabuf-' + t.replace('_', '-'),
-      find_program('run-gl.sh'),
+      run_gl,
       args: [executable('test_wl_dmabuf_' + t,
         ['test_dmabuf_' + t + '.c', tk_src, test_proto_src],
         dependencies: [dependency('wayland-client'), dep_gbm],
       )],
-      env: wl_test_env,
+      env: gl_env,
       suite: 'gl',
-      # Two compositors on GL. Alongside the other tests, startup can outlast
-      # E's main loop watchdog.
       is_parallel: false,
-      timeout: 180,
+      timeout: 120,
     )
   endforeach
 endif

@@ -56,8 +56,8 @@ main(void)
    int phase, i, x, y, w, h;
 
    ctx.tk = tk_connect(PROG);
-   ctx.tester = tk_bind(ctx.tk, &wl_test_interface, 9);
-   if (!ctx.tester) tk_fail(ctx.tk, "no wl_test version 9");
+   ctx.tester = tk_bind(ctx.tk, &wl_test_interface, 20);
+   if (!ctx.tester) tk_fail(ctx.tk, "no wl_test version 20");
    wl_test_add_listener(ctx.tester, &_tester_listener, &ctx);
 
    _dmabuf_require(&ctx, PROG);
@@ -84,12 +84,7 @@ main(void)
           color = &colors[i % (sizeof(colors) / sizeof(colors[0]))];
           buffer = _buffer_new(&ctx, dmabuf, gbm, GBM_FORMAT_XRGB8888,
                                _fill, color);
-          if (!buffer)
-            {
-               printf(PROG ": skipped, E cannot import XRGB8888: does EFL "
-                      "support dmabuf on this engine?\n");
-               return 77;
-            }
+          if (!buffer) _dmabuf_import_refused(&ctx, PROG, "XRGB8888");
           if (!surface)
             {
                surface = wl_compositor_create_surface(compositor);

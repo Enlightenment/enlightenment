@@ -316,6 +316,14 @@ dep_emotion          = dependency('emotion'         , required: true)
 dep_elementary       = dependency('elementary'      , required: true)
 dep_elput            = dependency('elput'           , required: false)
 
+# An EFL that can draw on a DRM render node with no display, which the
+# headless wl_buffer backend uses to draw with GL.
+if cc.has_function('ecore_evas_gl_drm_offscreen_new',
+                   prefix: '#define EFL_BETA_API_SUPPORT\n#include <Ecore_Evas.h>',
+                   dependencies: dep_ecore_evas)
+  config_h.set('HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN', '1')
+endif
+
 dep_wayland = []
 if get_option('wl') == true
   wayland_protocols = dependency('wayland-protocols', version: '>= 1.34')

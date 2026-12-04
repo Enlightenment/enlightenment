@@ -51,8 +51,8 @@ main(void)
    int x, y, w, h;
 
    ctx.tk = tk_connect(PROG);
-   ctx.tester = tk_bind(ctx.tk, &wl_test_interface, 9);
-   if (!ctx.tester) tk_fail(ctx.tk, "no wl_test version 9");
+   ctx.tester = tk_bind(ctx.tk, &wl_test_interface, 20);
+   if (!ctx.tester) tk_fail(ctx.tk, "no wl_test version 20");
    wl_test_add_listener(ctx.tester, &_tester_listener, &ctx);
 
    _dmabuf_require(&ctx, PROG);
@@ -76,12 +76,7 @@ main(void)
      {
         buffer = _buffer_new(&ctx, dmabuf, gbm, formats[i].format,
                              _fill, NULL);
-        if (!buffer)
-          {
-             printf(PROG ": skipped, E cannot import %s: does EFL support "
-                    "dmabuf on this engine?\n", formats[i].name);
-             return 77;
-          }
+        if (!buffer) _dmabuf_import_refused(&ctx, PROG, formats[i].name);
         surface = wl_compositor_create_surface(compositor);
         subsurface = wl_subcompositor_get_subsurface(subcompositor, surface,
                                                      parent);

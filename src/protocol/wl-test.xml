@@ -383,9 +383,10 @@
 
     <request name="get_format_alpha" since="12">
       <description summary="ask whether a buffer format is drawn with alpha">
-        Answers with a format_alpha event. Only the DRM backend offers
-        clients dmabuf, so a test cannot show E such a buffer and read the
-        screen back; this asks what E would do with one.
+        Answers with a format_alpha event. Only a backend that draws with
+        GL offers clients dmabuf, so a test on the buffer engine cannot show
+        E such a buffer and read the screen back; this asks what E would do
+        with one.
       </description>
       <arg name="format" type="uint"
            summary="a DRM fourcc, wl_shm format or EGL_TEXTURE_FORMAT value"/>

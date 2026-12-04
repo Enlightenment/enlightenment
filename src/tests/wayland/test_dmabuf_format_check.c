@@ -50,8 +50,8 @@ _connect(Check *c)
 {
    memset(c, 0, sizeof(*c));
    c->ctx.tk = tk_connect(PROG);
-   c->ctx.tester = tk_bind(c->ctx.tk, &wl_test_interface, 9);
-   if (!c->ctx.tester) tk_fail(c->ctx.tk, "no wl_test version 9");
+   c->ctx.tester = tk_bind(c->ctx.tk, &wl_test_interface, 20);
+   if (!c->ctx.tester) tk_fail(c->ctx.tk, "no wl_test version 20");
    wl_test_add_listener(c->ctx.tester, &_tester_listener, &c->ctx);
    _dmabuf_require(&c->ctx, PROG);
    c->gbm = _gbm_open();

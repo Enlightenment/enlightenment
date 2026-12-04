@@ -1,4 +1,6 @@
-/* What the tests that draw a client's dmabuf share. They need run-gl.sh. */
+/* What the tests that draw a client's dmabuf share. They need run-gl.sh,
+ * which sets E_TEST_GL when E has to draw with the GPU here: from then on a
+ * compositor that cannot draw a dmabuf is a failure and not a skip. */
 #ifndef E_WL_DMABUFKIT_H
 #define E_WL_DMABUFKIT_H
 
@@ -25,6 +27,9 @@ typedef struct
    int answered;
    struct wl_buffer *buffer;
    int failed;
+   int engine_answered;
+   char engine[32];
+   unsigned int engine_gl;
    /* Run once the request for the next buffer is under way. */
    void (*before_create)(void);
 } Ctx;
@@ -40,10 +45,23 @@ _pixel(void *data, struct wl_test *t __attribute__((unused)),
    ctx->answered = 1;
 }
 
+static inline void
+_engine(void *data, struct wl_test *t __attribute__((unused)),
+        const char *name, uint32_t gl,
+        uint32_t dmabuf __attribute__((unused)))
+{
+   Ctx *ctx = data;
+
+   snprintf(ctx->engine, sizeof(ctx->engine), "%s", name);
+   ctx->engine_gl = gl;
+   ctx->engine_answered = 1;
+}
+
 /* Only the requests this test sends are answered on its own wl_test. */
 static const struct wl_test_listener _tester_listener =
 {
-   .pixel = _pixel
+   .pixel = _pixel,
+   .engine = _engine
 };
 
 static inline void
@@ -84,58 +102,40 @@ _dmabuf_wait(Ctx *ctx)
    return 0;
 }
 
-static void
-_host_global(void *data, struct wl_registry *registry __attribute__((unused)),
-             uint32_t name __attribute__((unused)), const char *iface,
-             uint32_t version __attribute__((unused)))
-{
-   int *offered = data;
-
-   if (!strcmp(iface, "zwp_linux_dmabuf_v1")) *offered = 1;
-}
-
-static void
-_host_global_remove(void *data __attribute__((unused)),
-                    struct wl_registry *registry __attribute__((unused)),
-                    uint32_t name __attribute__((unused)))
-{
-}
-
-static const struct wl_registry_listener _host_registry_listener =
-{
-   _host_global, _host_global_remove
-};
-
-/* Does the Weston that run-gl.sh nests E in offer dmabuf? It draws with GL on
- * the same GPU and Mesa as E, so if it can import a dmabuf, E can too, and E
- * not offering one is a failure rather than a reason to skip. */
-static inline int
-_host_offers_dmabuf(void)
-{
-   const char *host = getenv("E_TEST_GL_HOST");
-   struct wl_registry *registry;
-   struct wl_display *display;
-   int offered = 0;
-
-   if (!host) return 0;
-   display = wl_display_connect(host);
-   if (!display) return 0;
-   registry = wl_display_get_registry(display);
-   wl_registry_add_listener(registry, &_host_registry_listener, &offered);
-   wl_display_roundtrip(display);
-   wl_registry_destroy(registry);
-   wl_display_disconnect(display);
-   return offered;
-}
-
-/* Skips, exiting 77, when nothing on this machine can import a dmabuf. */
+/* Skips, exiting 77, when nothing on this machine is known to import a
+ * dmabuf. When run-gl.sh says the GPU is to be used, E not drawing with it
+ * or not offering dmabuf is E's failure. */
 static inline void
 _dmabuf_require(Ctx *ctx, const char *prog)
 {
+   const int expected = !!getenv("E_TEST_GL");
+
+   if (expected)
+     {
+        wl_test_get_engine(ctx->tester);
+        tk_sync(ctx->tk);
+        if (!ctx->engine_answered) tk_fail(ctx->tk, "no answer to get_engine");
+        if (!strcmp(ctx->engine, "buffer"))
+          tk_fail(ctx->tk, "E_TEST_GL is set and E fell back to the buffer engine");
+        if (!ctx->engine_gl)
+          tk_fail(ctx->tk, "E draws with %s but cannot import with GL", ctx->engine);
+     }
    if (_dmabuf_wait(ctx)) return;
-   if (_host_offers_dmabuf())
-     tk_fail(ctx->tk, "E does not offer zwp_linux_dmabuf_v1, its host does");
+   if (expected)
+     tk_fail(ctx->tk, "E draws with %s and does not offer zwp_linux_dmabuf_v1",
+             ctx->engine);
    printf("%s: skipped, nothing here offers zwp_linux_dmabuf_v1\n", prog);
+   exit(77);
+}
+
+/* A format E refused to import: a skip, unless E was to use the GPU. */
+static inline void
+_dmabuf_import_refused(Ctx *ctx, const char *prog, const char *format)
+{
+   if (getenv("E_TEST_GL"))
+     tk_fail(ctx->tk, "E refuses to import a %s dmabuf", format);
+   printf("%s: skipped, E cannot import %s: does EFL support dmabuf on this "
+          "engine?\n", prog, format);
    exit(77);
 }
 
