@@ -2,6 +2,8 @@
 
 E_API E_Module_Api e_modapi = { E_MODULE_API_VERSION, "Wl_Buffer" };
 
+#define E_WL_BUFFER_OUTPUT_ID "VIRTUAL-1"
+
 /* The canvas size: E_COMP_SIZE=WxH as e_comp_canvas_init() reads it, so
  * that the canvas, the zone and the output agree, or 1024x768. */
 static Eina_Bool
@@ -45,8 +47,13 @@ e_modapi_init(E_Module *m)
    EINA_SAFETY_ON_TRUE_RETURN_VAL(!e_comp_canvas_init(w, h), NULL);
 
    /* The randr path that creates outputs on other backends never runs
-    * behind an ecore_evas_buffer, so the output is made here, as wl_wl does. */
-   e_comp_wl_output_init(NULL, NULL, NULL, 0, 0, w, h, 0, 0, 0, 0, 0, 0);
+    * behind an ecore_evas_buffer, so the output is made here, as wl_wl does.
+    * e_comp_wl_output_init() finds the zone by its randr id, which a zone
+    * made outside that path does not have. */
+   e_comp_zone_number_get(0)->randr2_id = strdup(E_WL_BUFFER_OUTPUT_ID);
+   e_comp_wl_output_init(E_WL_BUFFER_OUTPUT_ID, NULL, NULL, 0, 0, w, h, 0, 0,
+                         0, 0, 0, 0);
+   e_comp_wl->virtual_output = EINA_TRUE;
 
    ecore_event_evas_init();
    ecore_evas_input_event_register(e_comp->ee);

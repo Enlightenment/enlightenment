@@ -4358,6 +4358,85 @@ e_comp_wl_output_remove(const char *id)
    ecore_timer_loop_add(5.0, _e_comp_wl_output_destroy_cb, output);
 }
 
+/* A client of the zone that is maximized or fullscreen keeps its size in
+ * canvas pixels when only the scale of the output changes, so nothing else
+ * tells it that the same pixels are now fewer surface-local units. The
+ * rescale that follows works from the buffer it drew, which is too late. */
+static void
+_e_comp_wl_zone_clients_configure_send(E_Zone *zone)
+{
+   E_Client *ec;
+
+   E_CLIENT_FOREACH(ec)
+     {
+        if (e_object_is_del(E_OBJECT(ec))) continue;
+        if (e_pixmap_type_get(ec->pixmap) != E_PIXMAP_TYPE_WL) continue;
+        if (ec->zone != zone) continue;
+        if ((!ec->fullscreen) && (!ec->maximized)) continue;
+        if (!ec->comp_data->shell.configure_send) continue;
+        _e_comp_wl_configure_send(ec, 0, EINA_TRUE);
+     }
+}
+
+/**
+ * Resizes the output of a backend that has no real one.
+ *
+ * Only the headless backend, which makes a single output at start, takes
+ * this: the backends that own real outputs follow the monitors instead.
+ * Maximized and fullscreen clients are configured for the new size and
+ * scale.
+ *
+ * @param id     name of the output, as the backend gave it
+ * @param w      new width of the canvas in pixels, above 0
+ * @param h      new height of the canvas in pixels, above 0
+ * @param scale  whole scale of the output, 1 or more
+ *
+ * @returns True if the canvas, the zone and the output were resized
+ */
+E_API Eina_Bool
+e_comp_wl_virtual_output_set(const char *id, int w, int h, int scale)
+{
+   E_Comp_Wl_Output *output;
+   E_Zone *zone;
+   Eina_Bool scale_only;
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(id, EINA_FALSE);
+   if (!e_comp_wl->virtual_output)
+     {
+        ERR("this backend owns real outputs, cannot resize \"%s\"", id);
+        return EINA_FALSE;
+     }
+   if ((w <= 0) || (h <= 0) || (scale < 1))
+     {
+        ERR("cannot resize output \"%s\" to %dx%d at scale %d", id, w, h, scale);
+        return EINA_FALSE;
+     }
+   if (eina_list_count(e_comp->zones) != 1)
+     {
+        ERR("cannot resize output \"%s\": the canvas has %d zones", id,
+            eina_list_count(e_comp->zones));
+        return EINA_FALSE;
+     }
+   zone = e_comp_zone_number_get(0);
+   output = zone ? zone->output : NULL;
+   if ((!output) || (!eina_streq(output->id, id)))
+     {
+        ERR("no virtual output \"%s\"", id);
+        return EINA_FALSE;
+     }
+
+   scale_only = ((w == output->w) && (h == output->h) &&
+                 (scale != (int)output->scale));
+   e_comp_canvas_resize(w, h);
+   e_comp_canvas_update();
+   output->scale = scale;
+   if (scale_only) _e_comp_wl_zone_clients_configure_send(zone);
+   return e_comp_wl_output_init(output->id, output->make, output->model,
+                                0, 0, w, h, output->phys_width,
+                                output->phys_height, output->refresh / 1000,
+                                output->subpixel, output->transform, 0);
+}
+
 /* Set while e_comp_wl_key_inject runs, to keep a key out of the grab it
  * came back from. */
 static Eina_Bool _key_injected = EINA_FALSE;

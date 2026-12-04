@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="13">
+  <interface name="wl_test" version="14">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -405,5 +405,21 @@
       <arg name="x" type="int"/>
       <arg name="y" type="int"/>
     </request>
+
+    <request name="virtual_output_set" since="14">
+      <description summary="resize the output of the headless backend">
+        Calls e_comp_wl_virtual_output_set() and answers with a
+        virtual_output_result event, so that a test can tell a refusal from
+        a resize that has not landed yet.
+      </description>
+      <arg name="id" type="string" summary="name of the output"/>
+      <arg name="w" type="int" summary="canvas pixels"/>
+      <arg name="h" type="int" summary="canvas pixels"/>
+      <arg name="scale" type="int"/>
+    </request>
+
+    <event name="virtual_output_result" since="14">
+      <arg name="ok" type="uint" summary="1 if E resized the output, 0 if it refused"/>
+    </event>
   </interface>
 </protocol>

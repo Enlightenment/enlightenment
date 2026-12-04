@@ -659,8 +659,8 @@ tk_expect(Tk *tk, const char *app_id)
    return c;
 }
 
-static double
-_tk_now(void)
+double
+tk_now(void)
 {
    struct timespec ts;
 
@@ -668,8 +668,8 @@ _tk_now(void)
    return ts.tv_sec + (ts.tv_nsec / 1e9);
 }
 
-static int
-_tk_wait_seconds(void)
+int
+tk_wait_seconds(void)
 {
    const char *s = getenv("E_TEST_WAIT_SECONDS");
 
@@ -680,42 +680,42 @@ Tk_Client *
 tk_wait_states(Tk *tk, const char *app_id, unsigned int mask,
                unsigned int want, const char *what)
 {
-   double deadline = _tk_now() + _tk_wait_seconds();
+   double deadline = tk_now() + tk_wait_seconds();
    Tk_Client *c;
 
    for (;;)
      {
         c = tk_expect(tk, app_id);
         if ((c->states & mask) == want) return c;
-        if (_tk_now() > deadline) break;
+        if (tk_now() > deadline) break;
         tk_sync(tk);
      }
    tk_fail(tk, "%s: states still 0x%x after %ds, waiting for 0x%x in 0x%x",
-           what, c->states, _tk_wait_seconds(), want, mask);
+           what, c->states, tk_wait_seconds(), want, mask);
 }
 
 Tk_Client *
 tk_wait(Tk *tk, const char *app_id, int (*done)(const Tk_Client *c, void *data),
         void *data, const char *what)
 {
-   double deadline = _tk_now() + _tk_wait_seconds();
+   double deadline = tk_now() + tk_wait_seconds();
    Tk_Client *c;
 
    for (;;)
      {
         c = tk_expect(tk, app_id);
         if (done(c, data)) return c;
-        if (_tk_now() > deadline) break;
+        if (tk_now() > deadline) break;
         tk_sync(tk);
      }
    tk_fail(tk, "%s: still %dx%d+%d+%d states 0x%x output %u after %ds", what,
-           c->w, c->h, c->x, c->y, c->states, c->output, _tk_wait_seconds());
+           c->w, c->h, c->x, c->y, c->states, c->output, tk_wait_seconds());
 }
 
 Tk_Client *
 tk_wait_window(Tk *tk, const char *app_id_part)
 {
-   double deadline = _tk_now() + _tk_wait_seconds();
+   double deadline = tk_now() + tk_wait_seconds();
    Tk_Client *best;
    int i, n;
 
@@ -732,11 +732,11 @@ tk_wait_window(Tk *tk, const char *app_id_part)
              if ((!best) || ((c->w * c->h) > (best->w * best->h))) best = c;
           }
         if (best) return best;
-        if (_tk_now() > deadline) break;
+        if (tk_now() > deadline) break;
         tk_sync(tk);
      }
    tk_fail(tk, "no shown window with an app_id containing '%s' after %ds",
-           app_id_part, _tk_wait_seconds());
+           app_id_part, tk_wait_seconds());
 }
 
 void

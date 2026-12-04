@@ -141,6 +141,11 @@ Tk_Client *tk_expect(Tk *tk, const char *app_id);
  * masked by mask are want, and fails saying what it waited for if that
  * takes more than TK_WAIT_SECONDS, or E_TEST_WAIT_SECONDS when set. */
 #define TK_WAIT_SECONDS 10
+/* The clock the waits run on, in seconds, and how long they last:
+ * TK_WAIT_SECONDS, or E_TEST_WAIT_SECONDS when set. For a test that waits
+ * on a state tk_wait cannot see. */
+double tk_now(void);
+int tk_wait_seconds(void);
 Tk_Client *tk_wait_states(Tk *tk, const char *app_id, unsigned int mask,
                           unsigned int want, const char *what);
 /* The same, until done returns non-zero for the window. */

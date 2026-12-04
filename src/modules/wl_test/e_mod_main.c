@@ -751,6 +751,13 @@ _wl_test_cb_client_preview(struct wl_client *client EINA_UNUSED, struct wl_resou
    wl_resource_set_user_data(resource, preview);
 }
 
+static void
+_wl_test_cb_virtual_output_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, const char *id, int32_t w, int32_t h, int32_t scale)
+{
+   wl_test_send_virtual_output_result(resource,
+                                      e_comp_wl_virtual_output_set(id, w, h, scale));
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -779,6 +786,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_output_remove,
    _wl_test_cb_get_format_alpha,
    _wl_test_cb_client_preview,
+   _wl_test_cb_virtual_output_set,
 };
 
 static void
@@ -815,7 +823,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 13,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 14,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

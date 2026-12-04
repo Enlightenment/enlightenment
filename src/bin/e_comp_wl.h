@@ -365,6 +365,7 @@ struct _E_Comp_Wl_Data
    Eina_List *efl_wls;
 
    Eina_Bool dmabuf_disable E_BITFIELD;
+   Eina_Bool virtual_output E_BITFIELD;
 };
 
 struct _E_Comp_Wl_Client_Data
@@ -531,6 +532,7 @@ E_API struct wl_signal e_comp_wl_surface_create_signal_get(void);
 E_API double e_comp_wl_idle_time_get(void);
 E_API Eina_Bool e_comp_wl_output_init(const char *id, const char *make, const char *model, int x, int y, int w, int h, int pw, int ph, unsigned int refresh, unsigned int subpixel, unsigned int transform, unsigned int num);
 E_API void e_comp_wl_output_remove(const char *id);
+E_API Eina_Bool e_comp_wl_virtual_output_set(const char *id, int w, int h, int scale);
 E_API int e_comp_wl_client_scale_get(const E_Client *ec);
 
 EINTERN Eina_Bool e_comp_wl_key_down(Ecore_Event_Key *ev, E_Client *ec);
