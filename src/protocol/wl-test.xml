@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="16">
+  <interface name="wl_test" version="17">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -481,6 +481,80 @@
       <arg name="pixels_stride" type="int" summary="bytes"/>
       <arg name="argb" type="uint"
            summary="the pixel asked for in frame_listen, read through the last frame; 0 if it is out of the frame or pixels_get failed"/>
+    </event>
+
+    <request name="selection_offer" since="17">
+      <description summary="offer the clipboard as a module would">
+        Calls e_comp_wl_data_selection_offer_add(): the clipboard becomes
+        these mime types, and a client that asks for any of them is sent
+        data, repeated repeat times, written to its pipe without blocking
+        E. The offer belongs to this connection: it goes with it. Offering
+        again replaces the offer, and the old one is cancelled.
+      </description>
+      <arg name="mime_types" type="string" summary="separated by spaces"/>
+      <arg name="data" type="string"/>
+      <arg name="repeat" type="uint" summary="how many times data is sent, at least 1"/>
+      <arg name="withdraw_on_send" type="uint"
+           summary="1 to delete the offer from inside the callback serving the first request"/>
+    </request>
+
+    <request name="selection_withdraw" since="17">
+      <description summary="delete this connection's offer">
+        Calls e_comp_wl_data_selection_offer_del(). The clipboard is empty
+        again, and no selection_offer_cancelled follows.
+      </description>
+    </request>
+
+    <event name="selection_offer_cancelled" since="17">
+      <description summary="the offer was replaced">
+        Another client, or another offer, took the clipboard. Sent once per
+        offer.
+      </description>
+    </event>
+
+    <request name="selection_watch" since="17">
+      <description summary="be told when the clipboard changes owner">
+        Calls e_comp_wl_data_selection_watch_add(). Each change from then
+        on answers with a selection_changed event. A connection that
+        already watches keeps its watch and takes the new action.
+      </description>
+      <arg name="action" type="uint"
+           summary="0 to only report, 1 to offer 'text/x-from-watch' from inside the callback, 2 to withdraw this connection's offer from inside it, 3 to delete the watch from inside it; once"/>
+    </request>
+
+    <event name="selection_changed" since="17">
+      <arg name="mime_types" type="string"
+           summary="separated by spaces, empty when there is no selection"/>
+      <arg name="offer" type="uint"
+           summary="0 if no module offer owns it, 1 if a selection_offer of this connection does, 2 if one of another connection does"/>
+    </event>
+
+    <event name="selection_served" since="17">
+      <description summary="a client's request reached the offer">
+        The offer was asked for this type by a client, and a request that
+        E answers itself, for a type that is not offered or for an offer
+        that was replaced, does not send it.
+      </description>
+      <arg name="mime_type" type="string"/>
+    </event>
+
+    <request name="selection_read" since="17">
+      <description summary="read the clipboard as a module would">
+        Calls e_comp_wl_data_selection_read() and reads what the owner
+        writes up to the end of the data, from E's main loop, then answers
+        with selection_data.
+      </description>
+      <arg name="mime_type" type="string"/>
+    </request>
+
+    <event name="selection_data" since="17">
+      <arg name="mime_type" type="string"/>
+      <arg name="ok" type="uint"
+           summary="0 if E could not ask for the data; an owner that sends none is ok with length 0"/>
+      <arg name="length" type="uint" summary="bytes read"/>
+      <arg name="checksum" type="uint" summary="32 bits FNV-1a of the bytes read"/>
+      <arg name="text" type="string"
+           summary="the bytes read when there are at most 1024 of them, else empty"/>
     </event>
   </interface>
 </protocol>

@@ -992,6 +992,93 @@ _e_comp_wl_clipboard_source_cancelled_send(E_Comp_Wl_Data_Source *source EINA_UN
 {
 }
 
+struct _E_Comp_Wl_Selection_Offer
+{
+   E_Comp_Wl_Data_Source data_source;
+   E_Comp_Wl_Selection_Send_Cb send;
+   E_Comp_Wl_Selection_Cancelled_Cb cancelled;
+   void *data;
+   Ecore_Job *cancelled_job;
+   /* No longer the selection, or on its way to being deleted: nothing is sent. */
+   Eina_Bool replaced E_BITFIELD;
+};
+
+struct _E_Comp_Wl_Selection_Watch
+{
+   E_Comp_Wl_Selection_Changed_Cb changed;
+   void *data;
+   Eina_Bool deleted E_BITFIELD;
+};
+
+/* The watches, told from a job rather than from inside the signal: what the
+ * module does about a change may be to change the selection again. */
+static Eina_List *_selection_watches = NULL;
+static struct wl_listener _selection_watch_listener;
+static Ecore_Job *_selection_watch_job = NULL;
+static int _selection_watch_dispatching = 0;
+
+static void
+_e_comp_wl_selection_watches_stop(void)
+{
+   wl_list_remove(&_selection_watch_listener.link);
+   E_FREE_FUNC(_selection_watch_job, ecore_job_del);
+}
+
+static void
+_e_comp_wl_selection_offer_send(E_Comp_Wl_Data_Source *source, const char *mime_type, int32_t fd)
+{
+   E_Comp_Wl_Selection_Offer *offer;
+   Eina_Array_Iterator it;
+   unsigned int i;
+   const char *type;
+
+   offer = container_of(source, E_Comp_Wl_Selection_Offer, data_source);
+   if (!offer->replaced)
+     {
+        EINA_ARRAY_ITER_NEXT(source->mime_types, i, type, it)
+          {
+             if (strcmp(type, mime_type)) continue;
+             offer->send(offer->data, mime_type, fd);
+             return;
+          }
+     }
+   close(fd);
+}
+
+static void
+_e_comp_wl_selection_offer_free(E_Comp_Wl_Selection_Offer *offer)
+{
+   E_FREE_FUNC(offer->cancelled_job, ecore_job_del);
+   wl_signal_emit(&offer->data_source.destroy_signal, &offer->data_source);
+   _mime_types_free(&offer->data_source);
+   free(offer);
+}
+
+static void
+_e_comp_wl_selection_offer_cancelled_job(void *data)
+{
+   E_Comp_Wl_Selection_Offer *offer = data;
+   E_Comp_Wl_Selection_Cancelled_Cb cancelled = offer->cancelled;
+   void *cancelled_data = offer->data;
+
+   offer->cancelled_job = NULL;
+   _e_comp_wl_selection_offer_free(offer);
+   cancelled(cancelled_data);
+}
+
+/* Called from inside the call that replaces the selection, where the module
+ * could not safely do anything about it: it is told from a job. */
+static void
+_e_comp_wl_selection_offer_cancelled_send(E_Comp_Wl_Data_Source *source)
+{
+   E_Comp_Wl_Selection_Offer *offer;
+
+   offer = container_of(source, E_Comp_Wl_Selection_Offer, data_source);
+   if (offer->replaced) return;
+   offer->replaced = EINA_TRUE;
+   offer->cancelled_job = ecore_job_add(_e_comp_wl_selection_offer_cancelled_job, offer);
+}
+
 static void
 _e_comp_wl_clipboard_selection_set(struct wl_listener *listener EINA_UNUSED, void *data EINA_UNUSED)
 {
@@ -1009,6 +1096,15 @@ _e_comp_wl_clipboard_selection_set(struct wl_listener *listener EINA_UNUSED, voi
           _e_comp_wl_data_device_selection_set(e_comp->wl_comp_data,
                                                &clip_source->data_source,
                                                clip_source->serial);
+        return;
+     }
+   else if (sel_source->send == _e_comp_wl_selection_offer_send)
+     {
+        /* The module keeps the data, and what was saved is of an owner it
+         * replaced. */
+        if (clip_source)
+          e_comp_wl_clipboard_source_unref(clip_source);
+        e_comp_wl->clipboard.source = NULL;
         return;
      }
    else if (sel_source->target == _e_comp_wl_clipboard_source_target_send)
@@ -1717,4 +1813,178 @@ e_comp_wl_data_selection_adopt(E_Comp_Wl_Clipboard_Source *source, Ecore_Window 
    /* release told the client that has the keyboard focus there is nothing. */
    if (e_comp_wl->kbd.enabled && e_comp_wl->kbd.focus)
      e_comp_wl_data_device_keyboard_focus_set();
+}
+
+E_API E_Comp_Wl_Selection_Offer *
+e_comp_wl_data_selection_offer_add(const Eina_Array *mime_types, E_Comp_Wl_Selection_Send_Cb send, E_Comp_Wl_Selection_Cancelled_Cb cancelled, void *data)
+{
+   E_Comp_Wl_Selection_Offer *offer;
+   E_Comp_Wl_Data_Source *source;
+   Eina_Array_Iterator it;
+   unsigned int i;
+   const char *type;
+#ifndef HAVE_WAYLAND_ONLY
+   E_Client *focused;
+#endif
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(mime_types, NULL);
+   EINA_SAFETY_ON_TRUE_RETURN_VAL(!eina_array_count(mime_types), NULL);
+   EINA_SAFETY_ON_NULL_RETURN_VAL(send, NULL);
+   EINA_SAFETY_ON_NULL_RETURN_VAL(cancelled, NULL);
+
+   offer = E_NEW(E_Comp_Wl_Selection_Offer, 1);
+   if (!offer) return NULL;
+
+   offer->send = send;
+   offer->cancelled = cancelled;
+   offer->data = data;
+
+   source = &offer->data_source;
+   wl_signal_init(&source->destroy_signal);
+   source->target = _e_comp_wl_clipboard_source_target_send;
+   source->send = _e_comp_wl_selection_offer_send;
+   source->cancelled = _e_comp_wl_selection_offer_cancelled_send;
+   source->mime_types = eina_array_new(eina_array_count(mime_types));
+   EINA_ARRAY_ITER_NEXT(mime_types, i, type, it)
+     eina_array_push(source->mime_types, eina_stringshare_add(type));
+
+   /* A serial of now: only a client that acts after this may copy over it. */
+   _e_comp_wl_data_device_selection_set(e_comp->wl_comp_data, source,
+                                        wl_display_next_serial(e_comp_wl->wl.disp));
+#ifndef HAVE_WAYLAND_ONLY
+   /* Only a change of focus does this for an X11 client. */
+   focused = e_client_focused_get();
+   if (focused && e_client_has_xwindow(focused))
+     e_comp_wl_data_device_keyboard_focus_set();
+#endif
+   return offer;
+}
+
+E_API void
+e_comp_wl_data_selection_offer_del(E_Comp_Wl_Selection_Offer *offer)
+{
+   EINA_SAFETY_ON_NULL_RETURN(offer);
+
+   if (e_comp_wl->selection.data_source == &offer->data_source)
+     {
+        offer->replaced = EINA_TRUE;
+        _e_comp_wl_data_device_selection_set(e_comp->wl_comp_data, NULL,
+                                             wl_display_next_serial(e_comp_wl->wl.disp));
+     }
+   _e_comp_wl_selection_offer_free(offer);
+}
+
+static void
+_e_comp_wl_selection_watch_free(E_Comp_Wl_Selection_Watch *watch)
+{
+   _selection_watches = eina_list_remove(_selection_watches, watch);
+   free(watch);
+}
+
+static void
+_e_comp_wl_selection_watch_job(void *data EINA_UNUSED)
+{
+   E_Comp_Wl_Data_Source *source = e_comp_wl->selection.data_source;
+   E_Comp_Wl_Selection_Offer *offer = NULL;
+   E_Comp_Wl_Selection_Watch *watch;
+   Eina_List *l, *ll;
+   Eina_Array none;
+   const Eina_Array *types = NULL;
+   unsigned int count = eina_list_count(_selection_watches);
+
+   _selection_watch_job = NULL;
+   if (source)
+     {
+        /* A source with no types still is a selection. */
+        eina_array_step_set(&none, sizeof(none), 1);
+        types = source->mime_types ? source->mime_types : &none;
+        if (source->send == _e_comp_wl_selection_offer_send)
+          offer = container_of(source, E_Comp_Wl_Selection_Offer, data_source);
+     }
+
+   /* A watch added by a callback is not told of what is already there, and
+    * one deleted by a callback is only freed when the round is over. */
+   _selection_watch_dispatching++;
+   EINA_LIST_FOREACH(_selection_watches, l, watch)
+     {
+        if (!count--) break;
+        if (!watch->deleted) watch->changed(watch->data, types, offer);
+     }
+   if (!--_selection_watch_dispatching)
+     {
+        EINA_LIST_FOREACH_SAFE(_selection_watches, l, ll, watch)
+          if (watch->deleted) _e_comp_wl_selection_watch_free(watch);
+        if (!_selection_watches) _e_comp_wl_selection_watches_stop();
+     }
+}
+
+static void
+_e_comp_wl_selection_watch_notify(struct wl_listener *listener EINA_UNUSED, void *data EINA_UNUSED)
+{
+   if (_selection_watch_job) return;
+   _selection_watch_job = ecore_job_add(_e_comp_wl_selection_watch_job, NULL);
+}
+
+E_API E_Comp_Wl_Selection_Watch *
+e_comp_wl_data_selection_watch_add(E_Comp_Wl_Selection_Changed_Cb changed, void *data)
+{
+   E_Comp_Wl_Selection_Watch *watch;
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(changed, NULL);
+
+   watch = E_NEW(E_Comp_Wl_Selection_Watch, 1);
+   if (!watch) return NULL;
+
+   watch->changed = changed;
+   watch->data = data;
+   if (!_selection_watches)
+     {
+        _selection_watch_listener.notify = _e_comp_wl_selection_watch_notify;
+        wl_signal_add(&e_comp_wl->selection.signal, &_selection_watch_listener);
+     }
+   _selection_watches = eina_list_append(_selection_watches, watch);
+   return watch;
+}
+
+E_API void
+e_comp_wl_data_selection_watch_del(E_Comp_Wl_Selection_Watch *watch)
+{
+   EINA_SAFETY_ON_NULL_RETURN(watch);
+
+   if (watch->deleted) return;
+   if (_selection_watch_dispatching)
+     {
+        watch->deleted = EINA_TRUE;
+        return;
+     }
+   _e_comp_wl_selection_watch_free(watch);
+   if (!_selection_watches) _e_comp_wl_selection_watches_stop();
+}
+
+E_API int
+e_comp_wl_data_selection_read(const char *mime_type)
+{
+   E_Comp_Wl_Data_Source *source = e_comp_wl->selection.data_source;
+   Eina_Array_Iterator it;
+   unsigned int i;
+   const char *type;
+   int fds[2];
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(mime_type, -1);
+   if ((!source) || (!source->mime_types)) return -1;
+
+   EINA_ARRAY_ITER_NEXT(source->mime_types, i, type, it)
+     if (!strcmp(type, mime_type)) break;
+   if (i == eina_array_count(source->mime_types)) return -1;
+
+   /* Only the end E keeps is non-blocking: the owner's is its own. */
+   if (pipe2(fds, O_CLOEXEC) == -1) return -1;
+   if (fcntl(fds[0], F_SETFL, O_NONBLOCK) == -1)
+     {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+     }
+   source->send(source, mime_type, fds[1]);
+   return fds[0];
 }

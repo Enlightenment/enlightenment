@@ -38,6 +38,15 @@
  *              A Wayland client copies after an X client has taken the
  *              clipboard and before E has the answer to what it offers.
  *
+ *   watch-x      A module watching the clipboard is told when an X client
+ *              takes it and when it lets go, and reads what the X client
+ *              owns.
+ *   double-offer An X client sets the clipboard twice in a row, and a
+ *              module offers over it.
+ *   paste-offer  An X client pastes what a module offers, whether the
+ *              offer is made before the X window has the focus
+ *              (paste-offer) or after (paste-offer-focused).
+ *
  * Every scenario ends with the client closing, so each also checks that E
  * still finds the window from its X window id.
  *
@@ -672,6 +681,135 @@ _copy_while_focused(Tk *tk)
    tk_disconnect(a.tk);
 }
 
+/* Both sides need turns: E answers on the Wayland connections, the X
+ * client on its own. */
+static void
+_driver_iterate(Tk *tk, Cb_Peer *driver)
+{
+   tk_sync(tk);
+   tk_sync(driver->tk);
+   ecore_main_loop_iterate();
+}
+
+static void
+_driver_wait(Tk *tk, Cb_Peer *driver, const int *value, int want, const char *what)
+{
+   double deadline = _now() + TK_WAIT_SECONDS;
+
+   while (*value < want)
+     {
+        if (_now() > deadline) tk_fail(tk, "%s: %d, wanted %d", what, *value, want);
+        _driver_iterate(tk, driver);
+     }
+}
+
+static void
+_watch_x(Tk *tk)
+{
+   Cb_Peer driver;
+   Ecore_X_Window win;
+   int changes, answers;
+
+   _x_window_manager_wait(tk);
+   cb_driver_new(&driver, PROG);
+   wl_test_selection_watch(driver.tester, 0);
+   tk_sync(driver.tk);
+
+   changes = driver.module.changes;
+   win = _x_clipboard_take();
+   ecore_x_sync();
+   _driver_wait(tk, &driver, &driver.module.changes, changes + 1, "the X client taking the clipboard");
+   if ((!strstr(driver.module.changed_types, "UTF8_STRING")) || driver.module.changed_owner)
+     tk_fail(tk, "told '%s', owner %u", driver.module.changed_types, driver.module.changed_owner);
+
+   answers = driver.module.answers;
+   wl_test_selection_read(driver.tester, "UTF8_STRING");
+   wl_display_flush(tk_display(driver.tk));
+   _driver_wait(tk, &driver, &driver.module.answers, answers + 1, "the data of the X client");
+   if ((!driver.module.ok) || strcmp(driver.module.data, "from X"))
+     tk_fail(tk, "read ok %u '%s', not 'from X'", driver.module.ok, driver.module.data);
+
+   ecore_x_window_free(win);
+   ecore_x_sync();
+   _driver_wait(tk, &driver, &driver.module.changes, changes + 2, "the X client letting go");
+   if (driver.module.changed_types[0])
+     tk_fail(tk, "told '%s' of a clipboard left empty", driver.module.changed_types);
+   tk_disconnect(driver.tk);
+}
+
+/* The same, and a module offers instead of a Wayland client copying. */
+static void
+_double_offer(Tk *tk)
+{
+   Cb_Peer driver;
+   Ecore_X_Window win;
+   int changes, i;
+
+   _x_window_manager_wait(tk);
+   cb_driver_new(&driver, PROG);
+   wl_test_selection_watch(driver.tester, 0);
+   tk_sync(driver.tk);
+   changes = driver.module.changes;
+   win = _x_clipboard_take_twice(&driver);
+   _driver_wait(tk, &driver, &driver.module.changes, changes + 1, "the X client taking the clipboard");
+   for (i = 0; i < 100; i++) _driver_iterate(tk, &driver);
+
+   changes = driver.module.changes;
+   wl_test_selection_offer(driver.tester, MIME, "from the module", 1, 0);
+   tk_sync(driver.tk);
+   _driver_wait(tk, &driver, &driver.module.changes, changes + 1, "the offer over the X client's clipboard");
+   if (strcmp(driver.module.changed_types, MIME) || (driver.module.changed_owner != 1))
+     tk_fail(tk, "told '%s', owner %u, of the offer", driver.module.changed_types,
+             driver.module.changed_owner);
+   ecore_x_window_free(win);
+   tk_disconnect(driver.tk);
+}
+
+static void
+_paste_offer(Tk *tk, Eina_Bool focus_first)
+{
+   Cb_Peer driver;
+   Ecore_X_Window win;
+   double deadline;
+
+   _x_window_manager_wait(tk);
+   cb_driver_new(&driver, PROG);
+   if (!focus_first)
+     {
+        wl_test_selection_offer(driver.tester, MIME, "from the module", 1, 0);
+        tk_sync(driver.tk);
+     }
+   win = _x_window_show();
+   _x_window_wait_shown(tk);
+   tk_action(tk, tk_expect(tk, APP_ID)->id, "window_focus", NULL);
+   tk_wait_states(tk, APP_ID, CB_FOCUS, CB_FOCUS, "the X window has the focus");
+   tk_settle(tk);
+   if (focus_first)
+     {
+        wl_test_selection_offer(driver.tester, MIME, "from the module", 1, 0);
+        tk_sync(driver.tk);
+     }
+
+   deadline = _now() + TK_WAIT_SECONDS;
+   while (!ecore_x_selection_owner_get(ECORE_X_ATOM_SELECTION_CLIPBOARD))
+     {
+        if (_now() > deadline) tk_fail(tk, "E never took the X clipboard");
+        _driver_iterate(tk, &driver);
+     }
+   ecore_event_handler_add(ECORE_X_EVENT_SELECTION_NOTIFY, _x_selection_notify, NULL);
+   ecore_x_selection_clipboard_request(win, MIME);
+   ecore_x_sync();
+   deadline = _now() + TK_WAIT_SECONDS;
+   while (!x_got_count)
+     {
+        if (_now() > deadline) tk_fail(tk, "the X client got no answer");
+        _driver_iterate(tk, &driver);
+     }
+   if (strcmp(x_got, "from the module"))
+     tk_fail(tk, "the X client pasted '%s'", x_got);
+   tk_disconnect(driver.tk);
+}
+
 static void
 _early_map(Tk *tk)
 {
@@ -720,7 +858,7 @@ main(int argc, char **argv)
 
    if (argc != 2)
      {
-        fprintf(stderr, "usage: %s close|restore|early-map|paste-saved|keep-owner|double-copy|double-leave|copy-before-answer|take-while-saving|paste-while-saving|old-serial|copy-while-focused\n", argv[0]);
+        fprintf(stderr, "usage: %s close|restore|early-map|paste-saved|keep-owner|double-copy|double-leave|copy-before-answer|take-while-saving|paste-while-saving|old-serial|copy-while-focused|watch-x|double-offer|paste-offer|paste-offer-focused\n", argv[0]);
         return 2;
      }
 
@@ -754,6 +892,14 @@ main(int argc, char **argv)
      _double_copy(tk, EINA_TRUE);
    else if (!strcmp(argv[1], "copy-before-answer"))
      _copy_before_answer(tk);
+   else if (!strcmp(argv[1], "watch-x"))
+     _watch_x(tk);
+   else if (!strcmp(argv[1], "double-offer"))
+     _double_offer(tk);
+   else if (!strcmp(argv[1], "paste-offer"))
+     _paste_offer(tk, EINA_FALSE);
+   else if (!strcmp(argv[1], "paste-offer-focused"))
+     _paste_offer(tk, EINA_TRUE);
    else if (!strcmp(argv[1], "early-map"))
      _early_map(tk);
    else

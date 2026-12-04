@@ -115,6 +115,9 @@ wl_protocol_tests = [
    {'E_TEST_ACTIVATION_TOKEN_LIFETIME': '1'}],
   ['primary-selection', 'test_primary_selection.c'],
   ['clipboard-saved', 'test_clipboard_saved.c'],
+  ['clipboard-offer', 'test_clipboard_offer.c'],
+  ['clipboard-read', 'test_clipboard_read.c'],
+  ['clipboard-watch', 'test_clipboard_watch.c'],
   ['idle-inhibit', 'test_idle_inhibit.c'],
   ['text-input', 'test_text_input.c'],
   ['input-method-keyboard', 'test_input_method_keyboard.c'],
@@ -195,7 +198,8 @@ if get_option('xwayland') and not config_h.has('HAVE_WAYLAND_ONLY')
   foreach scenario: ['close', 'restore', 'early-map', 'paste-saved', 'keep-owner',
                      'double-copy', 'double-leave', 'copy-before-answer',
                      'take-while-saving', 'paste-while-saving', 'old-serial',
-                     'copy-while-focused']
+                     'copy-while-focused', 'watch-x', 'double-offer',
+                     'paste-offer', 'paste-offer-focused']
     test('wl-xwayland-' + scenario,
       run_nested,
       args: [test_xwayland, scenario],

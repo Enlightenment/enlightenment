@@ -1,7 +1,8 @@
-/* What the tests of the clipboard share: a client with a data device and a
- * keyboard, and its sources and offers. Nothing waits on a timer: a wait is a
- * round trip through the compositor's main loop, repeated until the state
- * wanted is reached, and fails after TK_WAIT_SECONDS. */
+/* What the tests of the clipboard seam share: a client with a data device and
+ * a keyboard, its sources and offers, and the module side of the seam as
+ * wl_test events. Nothing waits on a timer: a wait is a round trip through
+ * the compositor's main loop, repeated until the state wanted is reached, and
+ * fails after TK_WAIT_SECONDS. */
 #ifndef E_WL_CLIPBOARDKIT_H
 #define E_WL_CLIPBOARDKIT_H
 
@@ -17,7 +18,7 @@
 #include "e_wl_testkit.h"
 #include "xdg-activation-v1-client-protocol.h"
 
-#define CB_WL_TEST_VERSION 15
+#define CB_WL_TEST_VERSION 17
 #define CB_FOCUS WL_TEST_CLIENT_STATE_FOCUSED
 #define CB_TYPES_MAX 256
 
@@ -28,10 +29,25 @@ typedef struct
    char types[CB_TYPES_MAX];
 } Cb_Offer;
 
+/* What the module side told this connection. */
+typedef struct
+{
+   int cancelled;
+   int changes;
+   char changed_types[CB_TYPES_MAX];
+   unsigned int changed_owner; /* as selection_changed.offer says */
+   int served;
+   int answers;
+   char mime_type[CB_TYPES_MAX];
+   unsigned int ok, length, checksum;
+   char data[1025];
+} Cb_Module;
+
 typedef struct
 {
    Tk *tk;
    struct wl_test *tester;
+   Cb_Module module;
    /* Only for a client with a window. */
    Tk_Toplevel *top;
    const char *app_id;
@@ -194,6 +210,72 @@ static const struct wl_keyboard_listener _cb_keyboard_listener =
    _cb_keyboard_modifiers
 };
 
+static inline void
+_cb_test_selection_offer_cancelled(void *data, struct wl_test *t __attribute__((unused)))
+{
+   Cb_Peer *p = data;
+
+   p->module.cancelled++;
+}
+
+static inline void
+_cb_test_selection_changed(void *data, struct wl_test *t __attribute__((unused)), const char *mime_types, uint32_t from_module)
+{
+   Cb_Peer *p = data;
+
+   p->module.changes++;
+   snprintf(p->module.changed_types, sizeof(p->module.changed_types), "%s", mime_types);
+   p->module.changed_owner = from_module;
+}
+
+static inline void
+_cb_test_selection_served(void *data, struct wl_test *t __attribute__((unused)), const char *mime_type __attribute__((unused)))
+{
+   Cb_Peer *p = data;
+
+   p->module.served++;
+}
+
+static inline void
+_cb_test_selection_data(void *data, struct wl_test *t __attribute__((unused)), const char *mime_type, uint32_t ok, uint32_t length, uint32_t checksum, const char *text)
+{
+   Cb_Peer *p = data;
+
+   p->module.answers++;
+   snprintf(p->module.mime_type, sizeof(p->module.mime_type), "%s", mime_type);
+   p->module.ok = ok;
+   p->module.length = length;
+   p->module.checksum = checksum;
+   snprintf(p->module.data, sizeof(p->module.data), "%s", text);
+}
+
+/* Only the events of the clipboard seam: the rest are never asked for on
+ * this binding. */
+static const struct wl_test_listener _cb_test_listener =
+{
+   .selection_offer_cancelled = _cb_test_selection_offer_cancelled,
+   .selection_changed = _cb_test_selection_changed,
+   .selection_served = _cb_test_selection_served,
+   .selection_data = _cb_test_selection_data,
+};
+
+static inline void
+_cb_listen_to_module(Cb_Peer *p)
+{
+   p->tester = tk_bind(p->tk, &wl_test_interface, CB_WL_TEST_VERSION);
+   if (!p->tester) tk_fail(p->tk, "no wl_test version %d", CB_WL_TEST_VERSION);
+   wl_test_add_listener(p->tester, &_cb_test_listener, p);
+}
+
+/* A connection with no window, to drive the module side from. */
+static inline void
+cb_driver_new(Cb_Peer *p, const char *prog)
+{
+   memset(p, 0, sizeof(*p));
+   p->tk = tk_connect(prog);
+   _cb_listen_to_module(p);
+}
+
 /* A client with a window, a keyboard (E only tells a client it has the
  * focus through its wl_keyboard) and a data device. */
 static inline void
@@ -212,8 +294,7 @@ cb_peer_new(Cb_Peer *p, const char *prog, const char *app_id)
    wl_keyboard_add_listener(wl_seat_get_keyboard(seat), &_cb_keyboard_listener, p);
    p->device = wl_data_device_manager_get_data_device(p->manager, seat);
    wl_data_device_add_listener(p->device, &_cb_device_listener, p);
-   p->tester = tk_bind(p->tk, &wl_test_interface, CB_WL_TEST_VERSION);
-   if (!p->tester) tk_fail(p->tk, "no wl_test version %d", CB_WL_TEST_VERSION);
+   _cb_listen_to_module(p);
    tk_sync(p->tk);
 }
 
@@ -387,6 +468,18 @@ static inline char *
 cb_receive(Cb_Peer *p, struct wl_data_offer *offer, const char *mime, size_t *length)
 {
    return cb_receive_finish(p, cb_receive_start(p, offer, mime), length);
+}
+
+/* The module reads the clipboard, and the answer is awaited. An owner that
+ * is a client has to dispatch the request for the data meanwhile: see
+ * cb_wait_int. */
+static inline void
+cb_module_read(Cb_Peer *driver, const char *mime)
+{
+   int answers = driver->module.answers;
+
+   wl_test_selection_read(driver->tester, mime);
+   cb_wait_int(driver, &driver->module.answers, answers + 1, "the module's read");
 }
 
 static inline void

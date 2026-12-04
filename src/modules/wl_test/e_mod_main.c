@@ -723,6 +723,383 @@ _wl_test_cb_get_frames(struct wl_client *client EINA_UNUSED, struct wl_resource 
    memset(&fz->damage, 0, sizeof(fz->damage));
 }
 
+/* What one connection does with the clipboard seam. */
+typedef struct _Wl_Test_Selection Wl_Test_Selection;
+typedef struct _Wl_Test_Offer Wl_Test_Offer;
+typedef struct _Wl_Test_Writer Wl_Test_Writer;
+typedef struct _Wl_Test_Reader Wl_Test_Reader;
+
+struct _Wl_Test_Selection
+{
+   struct wl_resource *resource;
+   Eina_List *offers; /* every Wl_Test_Offer not yet cancelled */
+   Wl_Test_Offer *offer; /* the last one, NULL once cancelled or withdrawn */
+   E_Comp_Wl_Selection_Watch *watch;
+   unsigned int watch_action; /* what the next callback does besides telling */
+   Eina_List *writers;
+   Eina_List *readers;
+};
+
+struct _Wl_Test_Offer
+{
+   Wl_Test_Selection *selection;
+   E_Comp_Wl_Selection_Offer *offer;
+   char *data;
+   unsigned int repeat;
+   Eina_Bool withdraw_on_send;
+};
+
+/* Data on its way to a client, written as the pipe takes it. */
+struct _Wl_Test_Writer
+{
+   Wl_Test_Selection *selection;
+   Ecore_Fd_Handler *handler;
+   char *data;
+   size_t length;
+   size_t size; /* length times the repeat count */
+   size_t written;
+};
+
+/* Data on its way from a client. */
+struct _Wl_Test_Reader
+{
+   Wl_Test_Selection *selection;
+   Ecore_Fd_Handler *handler;
+   char *mime_type;
+   Eina_Strbuf *data;
+};
+
+static Eina_List *_selections = NULL;
+
+static Wl_Test_Selection *
+_wl_test_selection_find(struct wl_resource *resource)
+{
+   Wl_Test_Selection *sel;
+   Eina_List *l;
+
+   EINA_LIST_FOREACH(_selections, l, sel)
+     if (sel->resource == resource) return sel;
+   return NULL;
+}
+
+static Wl_Test_Selection *
+_wl_test_selection_get(struct wl_resource *resource)
+{
+   Wl_Test_Selection *sel = _wl_test_selection_find(resource);
+
+   if (sel) return sel;
+   sel = calloc(1, sizeof(*sel));
+   if (!sel)
+     {
+        wl_resource_post_no_memory(resource);
+        return NULL;
+     }
+   sel->resource = resource;
+   _selections = eina_list_append(_selections, sel);
+   return sel;
+}
+
+static void
+_wl_test_writer_free(Wl_Test_Writer *writer)
+{
+   int fd = ecore_main_fd_handler_fd_get(writer->handler);
+
+   ecore_main_fd_handler_del(writer->handler);
+   close(fd);
+   writer->selection->writers = eina_list_remove(writer->selection->writers, writer);
+   free(writer->data);
+   free(writer);
+}
+
+static Eina_Bool
+_wl_test_writer_cb(void *data, Ecore_Fd_Handler *handler)
+{
+   Wl_Test_Writer *writer = data;
+   size_t chunk = writer->length - (writer->written % writer->length);
+   ssize_t n;
+
+   if (chunk > 4096) chunk = 4096;
+   n = write(ecore_main_fd_handler_fd_get(handler),
+             writer->data + (writer->written % writer->length), chunk);
+   if (n > 0) writer->written += n;
+   if ((n < 0) && ((errno == EINTR) || (errno == EAGAIN))) return ECORE_CALLBACK_RENEW;
+   if ((n <= 0) || (writer->written == writer->size))
+     {
+        _wl_test_writer_free(writer);
+        return ECORE_CALLBACK_RENEW;
+     }
+   return ECORE_CALLBACK_RENEW;
+}
+
+static void
+_wl_test_offer_free(Wl_Test_Offer *offer)
+{
+   offer->selection->offers = eina_list_remove(offer->selection->offers, offer);
+   if (offer->selection->offer == offer) offer->selection->offer = NULL;
+   free(offer->data);
+   free(offer);
+}
+
+static void
+_wl_test_offer_cb_send(void *data, const char *mime_type, int fd)
+{
+   Wl_Test_Offer *offer = data;
+   Wl_Test_Selection *sel = offer->selection;
+   Wl_Test_Writer *writer;
+
+   wl_test_send_selection_served(sel->resource, mime_type);
+
+   writer = calloc(1, sizeof(*writer));
+   if (writer) writer->data = strdup(offer->data);
+   if ((!writer) || (!writer->data) || (!writer->data[0]))
+     {
+        if (writer) free(writer->data);
+        free(writer);
+        close(fd);
+        return;
+     }
+   /* It may be a pipe or a socket, and the client's own end. */
+   fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+   writer->selection = sel;
+   writer->length = strlen(writer->data);
+   writer->size = writer->length * offer->repeat;
+   writer->handler = ecore_main_fd_handler_add(fd, ECORE_FD_WRITE,
+                                               _wl_test_writer_cb, writer,
+                                               NULL, NULL);
+   sel->writers = eina_list_append(sel->writers, writer);
+
+   if (!offer->withdraw_on_send) return;
+   e_comp_wl_data_selection_offer_del(offer->offer);
+   _wl_test_offer_free(offer);
+}
+
+static void
+_wl_test_offer_cb_cancelled(void *data)
+{
+   Wl_Test_Offer *offer = data;
+   struct wl_resource *resource = offer->selection->resource;
+
+   _wl_test_offer_free(offer);
+   wl_test_send_selection_offer_cancelled(resource);
+}
+
+static void
+_wl_test_cb_selection_offer(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, const char *mime_types, const char *data, uint32_t repeat, uint32_t withdraw_on_send)
+{
+   Wl_Test_Selection *sel = _wl_test_selection_get(resource);
+   Wl_Test_Offer *offer;
+   Eina_Array *types;
+   char *copy, *type, *end;
+
+   if (!sel) return;
+   offer = calloc(1, sizeof(*offer));
+   copy = strdup(mime_types);
+   types = eina_array_new(2);
+   if ((!offer) || (!copy) || (!types))
+     {
+        free(offer);
+        free(copy);
+        if (types) eina_array_free(types);
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+   for (type = strtok_r(copy, " ", &end); type; type = strtok_r(NULL, " ", &end))
+     eina_array_push(types, type);
+
+   offer->selection = sel;
+   offer->data = strdup(data);
+   offer->repeat = repeat ? repeat : 1;
+   offer->withdraw_on_send = !!withdraw_on_send;
+   if (offer->data)
+     offer->offer = e_comp_wl_data_selection_offer_add(types, _wl_test_offer_cb_send,
+                                                       _wl_test_offer_cb_cancelled, offer);
+   eina_array_free(types);
+   free(copy);
+   if (!offer->offer)
+     {
+        ERR("wl_test: could not offer the selection");
+        free(offer->data);
+        free(offer);
+        return;
+     }
+   sel->offers = eina_list_append(sel->offers, offer);
+   sel->offer = offer;
+}
+
+static void
+_wl_test_cb_selection_withdraw(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   Wl_Test_Selection *sel = _wl_test_selection_find(resource);
+
+   if ((!sel) || (!sel->offer)) return;
+   e_comp_wl_data_selection_offer_del(sel->offer->offer);
+   _wl_test_offer_free(sel->offer);
+}
+
+static void
+_wl_test_watch_cb_changed(void *data, const Eina_Array *mime_types, const E_Comp_Wl_Selection_Offer *offer)
+{
+   Wl_Test_Selection *sel = data;
+   Wl_Test_Offer *own;
+   Eina_Strbuf *types = eina_strbuf_new();
+   Eina_Array_Iterator it;
+   Eina_List *l;
+   unsigned int i, owner = 0, action = sel->watch_action;
+   const char *type;
+
+   if (mime_types)
+     {
+        EINA_ARRAY_ITER_NEXT(mime_types, i, type, it)
+          {
+             if (i) eina_strbuf_append_char(types, ' ');
+             eina_strbuf_append(types, type);
+          }
+     }
+   if (offer)
+     {
+        owner = 2;
+        EINA_LIST_FOREACH(sel->offers, l, own)
+          if (own->offer == offer) owner = 1;
+     }
+   wl_test_send_selection_changed(sel->resource, eina_strbuf_string_get(types), owner);
+   eina_strbuf_free(types);
+
+   sel->watch_action = 0;
+   if (action == 1)
+     _wl_test_cb_selection_offer(NULL, sel->resource, "text/x-from-watch",
+                                 "offered from a watch", 1, 0);
+   else if (action == 2)
+     _wl_test_cb_selection_withdraw(NULL, sel->resource);
+   else if (action == 3)
+     {
+        e_comp_wl_data_selection_watch_del(sel->watch);
+        sel->watch = NULL;
+     }
+}
+
+static void
+_wl_test_cb_selection_watch(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t action)
+{
+   Wl_Test_Selection *sel = _wl_test_selection_get(resource);
+
+   if (!sel) return;
+   sel->watch_action = action;
+   if (sel->watch) return;
+   sel->watch = e_comp_wl_data_selection_watch_add(_wl_test_watch_cb_changed, sel);
+}
+
+static void
+_wl_test_reader_free(Wl_Test_Reader *reader)
+{
+   int fd = ecore_main_fd_handler_fd_get(reader->handler);
+
+   ecore_main_fd_handler_del(reader->handler);
+   close(fd);
+   reader->selection->readers = eina_list_remove(reader->selection->readers, reader);
+   eina_strbuf_free(reader->data);
+   free(reader->mime_type);
+   free(reader);
+}
+
+static unsigned int
+_wl_test_fnv1a(const char *data, size_t length)
+{
+   unsigned int hash = 2166136261u;
+   size_t i;
+
+   for (i = 0; i < length; i++)
+     hash = (hash ^ (unsigned char)data[i]) * 16777619u;
+   return hash;
+}
+
+static void
+_wl_test_reader_answer(Wl_Test_Reader *reader, Eina_Bool ok)
+{
+   size_t length = eina_strbuf_length_get(reader->data);
+   const char *data = eina_strbuf_string_get(reader->data);
+
+   wl_test_send_selection_data(reader->selection->resource, reader->mime_type,
+                               ok, length, _wl_test_fnv1a(data, length),
+                               (length <= 1024) ? data : "");
+   _wl_test_reader_free(reader);
+}
+
+static Eina_Bool
+_wl_test_reader_cb(void *data, Ecore_Fd_Handler *handler)
+{
+   Wl_Test_Reader *reader = data;
+   char buf[4096];
+   ssize_t n;
+
+   n = read(ecore_main_fd_handler_fd_get(handler), buf, sizeof(buf));
+   if (n > 0)
+     {
+        eina_strbuf_append_length(reader->data, buf, n);
+        return ECORE_CALLBACK_RENEW;
+     }
+   if ((n < 0) && ((errno == EAGAIN) || (errno == EINTR)))
+     return ECORE_CALLBACK_RENEW;
+   _wl_test_reader_answer(reader, !n);
+   return ECORE_CALLBACK_RENEW;
+}
+
+static void
+_wl_test_cb_selection_read(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, const char *mime_type)
+{
+   Wl_Test_Selection *sel = _wl_test_selection_get(resource);
+   Wl_Test_Reader *reader;
+   int fd;
+
+   if (!sel) return;
+   fd = e_comp_wl_data_selection_read(mime_type);
+   if (fd < 0)
+     {
+        wl_test_send_selection_data(resource, mime_type, 0, 0, 0, "");
+        return;
+     }
+   reader = calloc(1, sizeof(*reader));
+   if (reader)
+     {
+        reader->selection = sel;
+        reader->mime_type = strdup(mime_type);
+        reader->data = eina_strbuf_new();
+        reader->handler = ecore_main_fd_handler_add(fd, ECORE_FD_READ,
+                                                    _wl_test_reader_cb, reader,
+                                                    NULL, NULL);
+     }
+   if ((!reader) || (!reader->mime_type) || (!reader->data) || (!reader->handler))
+     {
+        if (reader)
+          {
+             free(reader->mime_type);
+             if (reader->data) eina_strbuf_free(reader->data);
+          }
+        free(reader);
+        close(fd);
+        wl_resource_post_no_memory(resource);
+        return;
+     }
+   sel->readers = eina_list_append(sel->readers, reader);
+}
+
+static void
+_wl_test_selection_free(Wl_Test_Selection *sel)
+{
+   Wl_Test_Offer *offer;
+
+   if (sel->watch) e_comp_wl_data_selection_watch_del(sel->watch);
+   EINA_LIST_FREE(sel->offers, offer)
+     {
+        e_comp_wl_data_selection_offer_del(offer->offer);
+        free(offer->data);
+        free(offer);
+     }
+   while (sel->writers) _wl_test_writer_free(eina_list_data_get(sel->writers));
+   while (sel->readers) _wl_test_reader_free(eina_list_data_get(sel->readers));
+   _selections = eina_list_remove(_selections, sel);
+   free(sel);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -756,6 +1133,10 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_frame_listen,
    _wl_test_cb_frame_unlisten,
    _wl_test_cb_get_frames,
+   _wl_test_cb_selection_offer,
+   _wl_test_cb_selection_withdraw,
+   _wl_test_cb_selection_watch,
+   _wl_test_cb_selection_read,
 };
 
 static void
@@ -763,10 +1144,11 @@ _wl_test_cb_unbind(struct wl_resource *resource)
 {
    Wl_Test_Frame_Listener *fl;
    Evas_Object *preview = wl_resource_get_user_data(resource);
+   Wl_Test_Selection *sel = _wl_test_selection_find(resource);
    Eina_List *l, *ll;
 
    if (preview) evas_object_del(preview);
-
+   if (sel) _wl_test_selection_free(sel);
    _pending_syncs = eina_list_remove(_pending_syncs, resource);
    EINA_LIST_FOREACH_SAFE(_frame_listeners, l, ll, fl)
      if (fl->resource == resource) _wl_test_frame_listener_free(fl);
@@ -797,7 +1179,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 16,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 17,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
@@ -823,6 +1205,8 @@ e_modapi_shutdown(E_Module *m EINA_UNUSED)
 {
    Wl_Test_Client *tc;
    Wl_Test_Frame_Listener *fl;
+
+   while (_selections) _wl_test_selection_free(eina_list_data_get(_selections));
 
    EINA_LIST_FREE(_frame_listeners, fl)
      {
