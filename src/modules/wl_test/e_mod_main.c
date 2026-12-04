@@ -550,9 +550,42 @@ _input_timestamp(void)
    return (unsigned int)(ecore_time_get() * 1000.0);
 }
 
+/* The canvas drops the pointer and touch events of a pointer that is not in
+ * it, but keeps where they were. The headless backend puts the pointer in
+ * when it starts; the wl_wl one has it only when the host says so, which the
+ * tests that inject theirs do not wait for: it is taken as in, at x,y, for
+ * the request that injects. At x,y, where it is about to go, and not where
+ * the canvas last had it, or the windows there are entered before the
+ * pointer gets where it is going; and for the requests that inject pointer
+ * or touch events only: a key must not give a window under the pointer an
+ * enter.
+ *
+ * That mouse in is not balanced by an out, and goes round the in and out
+ * state that ecore_evas keeps for the canvas. That is acceptable here: it
+ * is a module of the tests, whose pointer is not a host's, and a host that
+ * does send an enter or a leave sets the state as it does everywhere. */
+static void
+_wl_test_pointer_in(int x, int y)
+{
+   if (evas_pointer_inside_get(e_comp->evas)) return;
+   evas_event_feed_mouse_move(e_comp->evas, x, y, _input_timestamp(), NULL);
+   evas_event_feed_mouse_in(e_comp->evas, _input_timestamp(), NULL);
+}
+
+/* Where the pointer is. */
+static void
+_wl_test_pointer_here(void)
+{
+   int x, y;
+
+   e_comp_wl_input_pointer_xy_get(&x, &y);
+   _wl_test_pointer_in(x, y);
+}
+
 static void
 _wl_test_cb_pointer_warp(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, int32_t x, int32_t y)
 {
+   _wl_test_pointer_in(x, y);
    e_comp_wl_input_inject_pointer_motion(x, y, _input_timestamp(), 0);
 }
 
@@ -562,18 +595,21 @@ _wl_test_cb_pointer_move(struct wl_client *client EINA_UNUSED, struct wl_resourc
    int px, py;
 
    e_comp_wl_input_pointer_xy_get(&px, &py);
+   _wl_test_pointer_in(px + dx, py + dy);
    e_comp_wl_input_inject_pointer_motion(px + dx, py + dy, _input_timestamp(), 0);
 }
 
 static void
 _wl_test_cb_pointer_button(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t button, uint32_t pressed)
 {
+   _wl_test_pointer_here();
    e_comp_wl_input_inject_pointer_button(button, !!pressed, _input_timestamp(), 0);
 }
 
 static void
 _wl_test_cb_pointer_axis(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED, uint32_t direction, int32_t steps)
 {
+   _wl_test_pointer_here();
    e_comp_wl_input_inject_pointer_axis(!!direction, steps, _input_timestamp(), 0);
 }
 
@@ -592,6 +628,7 @@ static void
 _wl_test_cb_touch_down(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id, int32_t x, int32_t y)
 {
    if (!_wl_test_touch_id_check(resource, id)) return;
+   _wl_test_pointer_in(x, y);
    e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_DOWN, _input_timestamp(), 0);
 }
 
@@ -599,6 +636,7 @@ static void
 _wl_test_cb_touch_move(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id, int32_t x, int32_t y)
 {
    if (!_wl_test_touch_id_check(resource, id)) return;
+   _wl_test_pointer_in(x, y);
    e_comp_wl_input_inject_touch(id, x, y, E_COMP_WL_TOUCH_MOVE, _input_timestamp(), 0);
 }
 
@@ -606,6 +644,7 @@ static void
 _wl_test_cb_touch_up(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, int32_t id)
 {
    if (!_wl_test_touch_id_check(resource, id)) return;
+   _wl_test_pointer_here();
    e_comp_wl_input_inject_touch(id, 0, 0, E_COMP_WL_TOUCH_UP, _input_timestamp(), 0);
 }
 
@@ -1244,12 +1283,15 @@ _wl_test_cb_input_inject(struct wl_client *client EINA_UNUSED, struct wl_resourc
    switch (kind)
      {
       case WL_TEST_INJECT_KIND_POINTER_MOTION:
+        _wl_test_pointer_in(a, b);
         e_comp_wl_input_inject_pointer_motion(a, b, time, stamp);
         break;
       case WL_TEST_INJECT_KIND_POINTER_BUTTON:
+        _wl_test_pointer_here();
         e_comp_wl_input_inject_pointer_button(a, !!b, time, stamp);
         break;
       case WL_TEST_INJECT_KIND_POINTER_AXIS:
+        _wl_test_pointer_here();
         e_comp_wl_input_inject_pointer_axis(!!a, b, time, stamp);
         break;
       case WL_TEST_INJECT_KIND_KEY:
@@ -1257,14 +1299,17 @@ _wl_test_cb_input_inject(struct wl_client *client EINA_UNUSED, struct wl_resourc
         break;
       case WL_TEST_INJECT_KIND_TOUCH_DOWN:
         if (!_wl_test_touch_id_check(resource, a)) return;
+        _wl_test_pointer_in(b, c);
         e_comp_wl_input_inject_touch(a, b, c, E_COMP_WL_TOUCH_DOWN, time, stamp);
         break;
       case WL_TEST_INJECT_KIND_TOUCH_MOVE:
         if (!_wl_test_touch_id_check(resource, a)) return;
+        _wl_test_pointer_in(b, c);
         e_comp_wl_input_inject_touch(a, b, c, E_COMP_WL_TOUCH_MOVE, time, stamp);
         break;
       case WL_TEST_INJECT_KIND_TOUCH_UP:
         if (!_wl_test_touch_id_check(resource, a)) return;
+        _wl_test_pointer_here();
         e_comp_wl_input_inject_touch(a, 0, 0, E_COMP_WL_TOUCH_UP, time, stamp);
         break;
       default:
@@ -1298,6 +1343,7 @@ _wl_test_cb_input_burst(struct wl_client *client EINA_UNUSED, struct wl_resource
    uint64_t stamp = ((uint64_t)stamp_hi << 32) | stamp_lo;
    uint32_t i;
 
+   _wl_test_pointer_in(x, y);
    for (i = 0; i < count; i++)
      e_comp_wl_input_inject_pointer_motion(x, y, time + (i * step), stamp + i);
 }
