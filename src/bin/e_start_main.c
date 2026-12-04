@@ -334,10 +334,18 @@ _e_start_wd_fire(pid_t child)
 }
 
 static void
-_e_start_link_msg(unsigned char msg)
+_e_start_link_msg(int msg, int size)
 {
    double d = _tim() + E_START_PING_TIMEOUT;
+   void *data = NULL;
+   ssize_t r;
 
+   if (size > 0)
+     {
+       data = alloca(size);
+       if (data) r = recv(_link_fd, data, size, MSG_DONTWAIT);
+       if (r != size) return;
+     }
    // any message proves the main loop runs. never shorten: a message during
    // init must not cut the startup budget
    if ((_wd_deadline > 0.0) && (d > _wd_deadline)) _wd_deadline = d;
@@ -373,11 +381,18 @@ _e_start_link_close(void)
 static void
 _e_start_link_read(void)
 {
-   unsigned char msg;
+   int msg = 0, size = 0;
    ssize_t r;
 
-   while ((r = recv(_link_fd, &msg, 1, MSG_DONTWAIT)) == 1)
-     _e_start_link_msg(msg);
+   while ((r = recv(_link_fd, &msg, sizeof(msg), MSG_DONTWAIT))
+          == sizeof(msg))
+     {
+       r = recv(_link_fd, &size, sizeof(size), MSG_DONTWAIT);
+       if (r == sizeof(size))
+         {
+           _e_start_link_msg(msg, size);
+         }
+     }
    // 0: enlightenment closed its end
    if ((r == 0) ||
        ((errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR)))

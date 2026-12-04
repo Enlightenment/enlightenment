@@ -339,7 +339,7 @@ _desklock_show_internal(Eina_Bool suspend)
    ev->suspend = suspend;
    ecore_event_add(E_EVENT_DESKLOCK, ev, NULL, NULL);
 
-   e_start_link_send(E_START_MSG_DESKLOCK_ON);
+   e_start_link_send(E_START_MSG_DESKLOCK_ON, NULL, 0);
    _e_desklock_state = EINA_TRUE;
    e_sys_locked_set(_e_desklock_state);
    e_bindings_disabled_set(1);
@@ -431,7 +431,7 @@ _desklock_hide_internal(void)
         current_iface = NULL;
      }
 
-   e_start_link_send(E_START_MSG_DESKLOCK_OFF);
+   e_start_link_send(E_START_MSG_DESKLOCK_OFF, NULL, 0);
 
    e_pointer_reset(e_comp->pointer);
 }

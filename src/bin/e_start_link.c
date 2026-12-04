@@ -16,7 +16,7 @@ static Ecore_Idler *_ready_idler = NULL;
 static Eina_Bool
 _e_start_link_cb_ping(void *data EINA_UNUSED)
 {
-   e_start_link_send(E_START_MSG_PING);
+   e_start_link_send(E_START_MSG_PING, NULL, 0);
    return ECORE_CALLBACK_RENEW;
 }
 
@@ -24,7 +24,7 @@ static Eina_Bool
 _e_start_link_cb_ready_idle(void *data EINA_UNUSED)
 {
    _ready_idler = NULL;
-   e_start_link_send(E_START_MSG_READY);
+   e_start_link_send(E_START_MSG_READY, NULL, 0);
    return ECORE_CALLBACK_CANCEL;
 }
 
@@ -37,7 +37,7 @@ _e_start_link_cb_render_post(void *data EINA_UNUSED, Evas *e, void *event_info E
    _ready_idler = ecore_idler_add(_e_start_link_cb_ready_idle, NULL);
 }
 
-EINTERN void
+E_API void
 e_start_link_ready_arm(void)
 {
    if (_link_fd < 0) return;
@@ -47,7 +47,7 @@ e_start_link_ready_arm(void)
    e_comp_render_queue();
 }
 
-EINTERN void
+E_API void
 e_start_link_init(void)
 {
    const char *s = getenv(E_START_FD_ENV);
@@ -63,7 +63,7 @@ e_start_link_init(void)
                                  _e_start_link_cb_ping, NULL);
 }
 
-EINTERN void
+E_API void
 e_start_link_shutdown(void)
 {
    E_FREE_FUNC(_ping_timer, ecore_timer_del);
@@ -71,21 +71,31 @@ e_start_link_shutdown(void)
    evas_event_callback_del_full(e_comp->evas, EVAS_CALLBACK_RENDER_POST,
                                 _e_start_link_cb_render_post, NULL);
    // the saves after the main loop are not watched
-   e_start_link_send(E_START_MSG_STOPPING);
+   e_start_link_send(E_START_MSG_STOPPING, NULL, 0);
    if (_link_fd >= 0) close(_link_fd);
    _link_fd = -1;
 }
 
-EINTERN void
-e_start_link_send(unsigned char msg)
+static int
+_send(const void *data, int size)
 {
-   if (_link_fd < 0) return;
+   if (_link_fd < 0) return 1;
+   if ((send(_link_fd, &data, size, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) &&
+       (errno != EAGAIN) && (errno != EWOULDBLOCK))
+    {
+      close(_link_fd);
+      _link_fd = -1;
+      return 1;
+    }
+  return 0;
+}
+
+E_API void
+e_start_link_send(int msg, const void *data, int size)
+{
    // never block or die on enlightenment_start: if it is gone or not
    // reading there is nothing useful to do about it here
-   if ((send(_link_fd, &msg, 1, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) &&
-       (errno != EAGAIN) && (errno != EWOULDBLOCK))
-     {
-        close(_link_fd);
-        _link_fd = -1;
-     }
+   if (_send(&msg,  sizeof(msg)) != 0) return;
+   if (_send(&size, sizeof(size)) != 0) return;
+   if (size > 0) _send(data, size);
 }
