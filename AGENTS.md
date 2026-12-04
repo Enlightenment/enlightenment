@@ -59,6 +59,7 @@ The suites:
 | Suite | Where | What it runs |
 |-------|-------|--------------|
 | default | `src/tests/wayland/` | Wayland clients against E as a compositor on a buffer backend, through `run-nested.sh`. The `wl_test` module and the `wl-test.xml` protocol let a test drive E's actions and read back its state. Needs `-Dwl=true`. |
+| `gl` | `src/tests/wayland/` | The tests that need E to draw with GL, through `run-gl.sh`: E on the headless backend with `E_COMP_ENGINE=gl`, on a DRM render node, with no display. Skipped, not failed, when the EFL it is built against cannot do that or there is no render node to open. Client dmabuf and the frames of a GL canvas are tested here. |
 | `x11` | `src/tests/x11/` | X11 clients against E as the window manager of a private Xvfb, through `run-x11.sh`. `E_TEST_HEADS=2` gives E two heads side by side. |
 | `wlcs` | `src/tests/wlcs/` | The wlcs conformance integration. See its `README.md` for running the suite itself. |
 
