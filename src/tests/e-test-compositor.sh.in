@@ -32,22 +32,33 @@ STAGE='@BUILD_ROOT@/test-root'
 # 'meson install' does not rebuild (--no-rebuild): 'meson test' has already
 # run ninja, and .ninja_log is touched whenever ninja did anything, which
 # makes it the cheap answer to "is the stage older than the build".
+#
+# The lock is a symbolic link to the pid of the holder, made atomically by ln
+# and so never without it, and one whose holder is gone is broken. A lock the
+# trap removes is not enough: the process that holds it is killed when a test
+# is stopped, by meson on a timeout or by Ctrl-C, and a trap does not run for
+# SIGKILL, so every test after would wait for it.
 stage_build() {
     lock="$STAGE.lock"
     stamp="$STAGE/.stamp"
     log="$STAGE.log"
 
     i=0
-    until mkdir "$lock" 2>/dev/null; do
+    until ln -s "$$" "$lock" 2>/dev/null; do
+        holder=$(readlink "$lock" 2>/dev/null) || holder=""
+        if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null &&
+           [ "$(readlink "$lock" 2>/dev/null)" = "$holder" ]; then
+            rm -f "$lock"
+            continue
+        fi
         i=$((i + 1))
         if [ $i -ge 1200 ]; then
-            echo "e-test-compositor: $lock held for 2 minutes;" \
-                 "remove it if no test is running" >&2
+            echo "e-test-compositor: $lock held by $holder for 2 minutes" >&2
             exit 1
         fi
         sleep 0.1
     done
-    trap 'rmdir "$lock"' EXIT
+    trap 'rm -f "$lock"' EXIT
 
     if [ ! -f "$stamp" ] || [ "$BUILD_ROOT/.ninja_log" -nt "$stamp" ]; then
         rm -rf "$STAGE"
@@ -60,7 +71,7 @@ stage_build() {
         touch "$stamp"
     fi
 
-    rmdir "$lock"
+    rm -f "$lock"
     trap - EXIT
 }
 
