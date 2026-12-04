@@ -190,15 +190,27 @@ gl_env.set('E_TEST_GL_OFFSCREEN',
 
 run_gl = find_program('run-gl.sh')
 
-# The tests that run on both engines, again on GL. The canvas of a GL frame
-# is a dmabuf, and the frame listener and a resized output work through it.
-foreach name : ['engine', 'frame-listener', 'frame-listener-zones',
-                'frame-release',
-                'virtual-output', 'virtual-output-zones']
-  test('wl-' + name + '-gl',
+# Every protocol test of the default suite, again on GL, so that the GL canvas
+# is held to what the buffer canvas does: input, frames, outputs and clients.
+# The canvas of a GL frame is a dmabuf, and the frame listener and a resized
+# output work through it.
+gl_offscreen = config_h.has('HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN') ? '1' : '0'
+foreach t: wl_protocol_tests
+  env = environment({'E_TEST_COMPOSITOR': e_test_compositor,
+                     'E_TEST_GL_OFFSCREEN': gl_offscreen})
+  if t.length() > 2
+    foreach k, v: t[2]
+      if k == 'PATH'
+        env.prepend(k, v)
+      else
+        env.set(k, v)
+      endif
+    endforeach
+  endif
+  test('wl-' + t[0] + '-gl',
     run_gl,
-    args: [wl_test_exes[name]],
-    env: gl_env,
+    args: [wl_test_exes[t[0]]],
+    env: env,
     suite: 'gl',
     is_parallel: false,
     timeout: 120,
