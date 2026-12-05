@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="21">
+  <interface name="wl_test" version="22">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -714,5 +714,20 @@
       <arg name="x" type="int" summary="canvas pixels"/>
       <arg name="y" type="int" summary="canvas pixels"/>
     </event>
+
+    <request name="crash" since="22">
+      <description summary="make the compositor fault">
+        E writes to an address that is not mapped, from its main loop, as a
+        bug would, after asking the kernel for no core. With chained set, a
+        second handler is first put in front of E's that forwards to it and
+        stays installed, which is what a runtime loaded by a module does
+        (Go's): one that finds no handler behind it restores the default
+        action, as Go does, since E sets none under systemd. Should the
+        fault reach that handler a third time, it stops forwarding and
+        blocks, so that an E that does not die hangs instead of filling its
+        log.
+      </description>
+      <arg name="chained" type="uint" summary="1 to forward from another handler"/>
+    </request>
   </interface>
 </protocol>

@@ -12,6 +12,8 @@
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include "wl-test-server-protocol.h"
 
 E_API E_Module_Api e_modapi = { E_MODULE_API_VERSION, "Wl_Test" };
@@ -1425,6 +1427,45 @@ _wl_test_cb_get_pointer(struct wl_client *client EINA_UNUSED, struct wl_resource
    wl_test_send_pointer(resource, x, y);
 }
 
+static struct sigaction _wl_test_crash_next;
+static volatile sig_atomic_t _wl_test_crash_forwards;
+
+static void
+_wl_test_crash_forward(int sig, siginfo_t *info, void *context)
+{
+   if (++_wl_test_crash_forwards > 2)
+     {
+        for (;;)
+          pause();
+     }
+   if ((_wl_test_crash_next.sa_handler == SIG_DFL) || (_wl_test_crash_next.sa_handler == SIG_IGN))
+     signal(sig, SIG_DFL);
+   else if (_wl_test_crash_next.sa_flags & SA_SIGINFO)
+     _wl_test_crash_next.sa_sigaction(sig, info, context);
+   else
+     _wl_test_crash_next.sa_handler(sig);
+}
+
+static void
+_wl_test_cb_crash(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED,
+                  uint32_t chained)
+{
+   struct sigaction front;
+   struct rlimit no_core = { 0, 0 };
+
+   setrlimit(RLIMIT_CORE, &no_core);
+   prctl(PR_SET_DUMPABLE, 0);
+   if (chained)
+     {
+        memset(&front, 0, sizeof(front));
+        front.sa_sigaction = _wl_test_crash_forward;
+        front.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&front.sa_mask);
+        sigaction(SIGSEGV, &front, &_wl_test_crash_next);
+     }
+   *(volatile int *)8 = 1;
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1470,6 +1511,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_render_now,
    _wl_test_cb_get_engine,
    _wl_test_cb_get_pointer,
+   _wl_test_cb_crash,
 };
 
 static void
@@ -1513,7 +1555,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 21,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 22,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

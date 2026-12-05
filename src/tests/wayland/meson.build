@@ -149,6 +149,8 @@ wl_protocol_tests = [
   ['frame-listener-zones', 'test_frame_listener_zones.c'],
   ['frame-release', 'test_frame_release.c'],
   ['pointer-away', 'test_pointer_away.c'],
+  ['crash', 'test_crash.c'],
+  ['crash-chained', 'test_crash.c', {'E_TEST_CRASH_CHAINED': '1'}],
   ['headless-fullscreen', 'test_headless_fullscreen.c'],
   ['headless-saver', 'test_headless_saver.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '0.1'}],

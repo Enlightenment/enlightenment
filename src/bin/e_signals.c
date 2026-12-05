@@ -82,6 +82,16 @@ _e_crash(void)
 #endif
 }
 
+/* SA_RESETHAND resets only the handler the kernel called. A runtime loaded
+ * after E set its handlers (Go's, in a module) puts its own in front and
+ * forwards to E's: nothing is reset then, the fault repeats when the handler
+ * returns, and E would report it for ever instead of dying. */
+static void
+_e_signals_default_restore(int sig)
+{
+   signal(sig, SIG_DFL);
+}
+
 static void
 _e_siginfo(int sig, siginfo_t *info)
 {
@@ -170,6 +180,7 @@ _e_siginfo(int sig, siginfo_t *info)
 E_API void
 e_sigseg_act(int sig, siginfo_t *info, void *data EINA_UNUSED)
 {
+   _e_signals_default_restore(sig);
    _e_siginfo(sig, info);
    _e_crash();
 }
@@ -181,6 +192,7 @@ e_sigill_act(int sig, siginfo_t *info EINA_UNUSED, void *data EINA_UNUSED)
    // because evas cpu detection use that behaviour. But if we get a SIGILL after that, we end up in
    // this sig handler. So E start remember the SIGILL, and we will commit suicide with a USR1, followed
    // by a SEGV.
+   _e_signals_default_restore(sig);
    _e_siginfo(sig, info);
    kill(getpid(), SIGUSR1);
    kill(getpid(), SIGSEGV);
@@ -196,6 +208,7 @@ e_sigill_act(int sig, siginfo_t *info EINA_UNUSED, void *data EINA_UNUSED)
 E_API void
 e_sigfpe_act(int sig, siginfo_t *info, void *data EINA_UNUSED)
 {
+   _e_signals_default_restore(sig);
    _e_siginfo(sig, info);
    _e_crash();
 }
@@ -203,6 +216,7 @@ e_sigfpe_act(int sig, siginfo_t *info, void *data EINA_UNUSED)
 E_API void
 e_sigbus_act(int sig, siginfo_t *info, void *data EINA_UNUSED)
 {
+   _e_signals_default_restore(sig);
    _e_siginfo(sig, info);
    _e_crash();
 }
@@ -210,6 +224,7 @@ e_sigbus_act(int sig, siginfo_t *info, void *data EINA_UNUSED)
 E_API void
 e_sigabrt_act(int sig, siginfo_t *info, void *data EINA_UNUSED)
 {
+   _e_signals_default_restore(sig);
    _e_siginfo(sig, info);
    _e_crash();
 }
