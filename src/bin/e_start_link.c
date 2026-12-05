@@ -80,7 +80,7 @@ static int
 _send(const void *data, int size)
 {
    if (_link_fd < 0) return 1;
-   if ((send(_link_fd, &data, size, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) &&
+   if ((send(_link_fd, data, size, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) &&
        (errno != EAGAIN) && (errno != EWOULDBLOCK))
     {
       close(_link_fd);

@@ -342,12 +342,24 @@ _e_start_link_msg(int msg, int size)
 
    if (size > 0)
      {
-       data = alloca(size);
-       if (data) r = recv(_link_fd, data, size, MSG_DONTWAIT);
-       if (r != size) return;
+       // let's limit payload max to 64k - can change in future if needed
+       if (size > (1024 * 64))
+         {
+           L("LNK: sanity check. payload size > 64k");
+           return;
+         }
+       data = malloc(size);
+       if (data)
+         {
+           r = recv(_link_fd, data, size, MSG_DONTWAIT);
+           free(data);
+           if (r != size) return;
+         }
      }
+   else if (size < 0)
+     L("LNK: error. data payload size is negative (%i)", size);
    // any message proves the main loop runs. never shorten: a message during
-   // init must not cut the startup budget
+   // init muest not cut the startup budget
    if ((_wd_deadline > 0.0) && (d > _wd_deadline)) _wd_deadline = d;
    switch (msg)
      {
@@ -387,11 +399,10 @@ _e_start_link_read(void)
    while ((r = recv(_link_fd, &msg, sizeof(msg), MSG_DONTWAIT))
           == sizeof(msg))
      {
+       size = 0;
        r = recv(_link_fd, &size, sizeof(size), MSG_DONTWAIT);
-       if (r == sizeof(size))
-         {
-           _e_start_link_msg(msg, size);
-         }
+       if (r == sizeof(size)) _e_start_link_msg(msg, size);
+       msg = 0;
      }
    // 0: enlightenment closed its end
    if ((r == 0) ||
