@@ -159,6 +159,7 @@ wl_protocol_tests = [
   ['engine-from-session', 'test_engine.c', {'E_COMP_ENGINE': 'gl'}],
   ['test-module-from-session', 'test_wl_test.c',
    {'E_DESKLOCK_LOCKED': 'locked'}],
+  ['zone-restart', 'test_zone_restart.c', {'E_TEST_RESTART': '1'}],
 ]
 
 tk_src = files('e_wl_testkit.c')

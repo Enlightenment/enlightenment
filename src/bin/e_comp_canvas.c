@@ -696,9 +696,15 @@ e_comp_zone_id_get(int id)
    return NULL;
 }
 
+/* Set once E, started after a restart, has shown its zones. A zone made
+ * after that is not covered: no one would show it. starting cannot tell,
+ * since e_zone_desk_count_set() sets it while it shows a new zone's desk. */
+static Eina_Bool _e_comp_canvas_restart_shown = EINA_FALSE;
+
 E_API void
 e_comp_canvas_zone_restarted(E_Zone *zone)
 {
+   _e_comp_canvas_restart_shown = EINA_TRUE;
    if (edje_object_data_get(zone->over, "restarted"))
      {
         edje_object_signal_emit(zone->over, "e,state,sys,restarted,show", "e");
@@ -743,7 +749,7 @@ e_comp_canvas_zone_update(E_Zone *zone)
    evas_object_resize(o, zone->w, zone->h);
    evas_object_raise(o);
    evas_object_show(o);
-   if (starting && after_restart &&
+   if (starting && after_restart && (!_e_comp_canvas_restart_shown) &&
        (edje_object_data_get(zone->over, "restarted")))
      {
         edje_object_signal_emit(zone->over, "e,state,sys,restarted", "e");
