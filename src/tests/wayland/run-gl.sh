@@ -3,9 +3,10 @@
 #
 #   run-gl.sh <client> [args...]
 #
-# E runs on its headless buffer backend with E_COMP_ENGINE=gl, so its canvas
-# is drawn by the GPU on a DRM render node: it needs a GPU but no display and
-# no other compositor, and never touches the session it is run from.
+# E runs on its headless buffer backend with E_TEST_COMP_ENGINE=gl, so its
+# canvas is drawn by the GPU on a DRM render node: it needs a GPU but no
+# display and no other compositor, and never touches the session it is run
+# from.
 #
 # Exits 77, a skip, when that cannot work here: this E was built against an
 # EFL that cannot draw on a render node (E_TEST_GL_OFFSCREEN is not 1, which
@@ -43,5 +44,5 @@ if [ "${1:-}" = "--check" ]; then
 fi
 
 unset DISPLAY WAYLAND_DISPLAY
-E_TEST_ENGINE=gl_drm E_TEST_BACKEND=buffer E_COMP_ENGINE=gl E_TEST_GL=1 \
+E_TEST_ENGINE=gl_drm E_TEST_BACKEND=buffer E_TEST_COMP_ENGINE=gl E_TEST_GL=1 \
     exec sh "$(dirname "$0")/run-nested.sh" "$@"

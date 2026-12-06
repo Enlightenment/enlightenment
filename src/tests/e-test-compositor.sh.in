@@ -8,6 +8,8 @@
 #                    or xwm, for E as an X11 window manager on $DISPLAY
 #   E_TEST_MODULE    module(s) to force-load (default: wl_test; none for xwm)
 #   E_TEST_ARGS      extra command line arguments for enlightenment
+#   E_TEST_COMP_ENGINE  sw (default) | gl, passed on as E_COMP_ENGINE
+#   E_TEST_RESTART   set to start E as it starts after a restart
 #
 # E is not relocatable from its build directory: modules are renamed to
 # module.so on install and looked up under <libdir>/enlightenment/modules,
@@ -90,6 +92,19 @@ if [ "${E_TEST_BACKEND:-buffer}" = "buffer" ]; then
     unset DISPLAY
 fi
 
+# A session passes on to the programs it starts what E reads when it starts,
+# so a test run from inside one inherits it: E_RESTART, which E exports,
+# starts E as after a restart, with its screens covered until it shows them,
+# E_DESKLOCK_LOCKED, which enlightenment_start sets, starts it locked, and
+# E_COMP_ENGINE, from the session's own setup, makes the buffer backend draw
+# with GL on a DRM render node. None of them is what the test asked for, so
+# they are dropped, and a test asks for an engine and for a restart with
+# names of its own.
+unset E_RESTART E_DESKLOCK_LOCKED
+if [ -n "${E_TEST_RESTART:-}" ]; then
+    export E_RESTART=1
+fi
+
 # xwm is E as an X11 window manager rather than a Wayland compositor. It
 # takes no E_WL_FORCE, and no wl_test either, which is a Wayland module. It
 # loads a module only when the test asks for one with E_TEST_MODULE.
@@ -116,6 +131,7 @@ exec env \
     E_DATA_DIR="$STAGE@DATA_DIR@" \
     E_LOCALE_DIR="$STAGE@LOCALE_DIR@" \
     "$@" \
+    E_COMP_ENGINE="${E_TEST_COMP_ENGINE:-sw}" \
     E_CONF_PROFILE=wltest \
     E_CONF_PROFILE_NOSAVE=1 \
     E_TEST_NO_DIALOGS=1 \

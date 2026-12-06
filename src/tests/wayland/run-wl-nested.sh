@@ -148,15 +148,15 @@ unset DISPLAY WAYLAND_DISPLAY
 # need to run, and what a developer needs of the two compositors alike: the
 # variables that choose the GPU, which the E under test also sees and the
 # two must agree on, a preload and the sanitizer options, and the log levels
-# of EFL, to debug the host. What E_TEST_BACKEND, E_TEST_MODULE and
-# E_TEST_ARGS mean is e-test-compositor's, and E_COMP_SIZE, E_COMP_ENGINE
-# and E_NO_DBUS_SESSION (it has no session bus of its own to start, and none
-# of the user's to use) are E's. A function, so that the arguments of the
+# of EFL, to debug the host. What E_TEST_BACKEND, E_TEST_MODULE,
+# E_TEST_COMP_ENGINE and E_TEST_ARGS mean is e-test-compositor's, and
+# E_COMP_SIZE and E_NO_DBUS_SESSION (it has no session bus of its own to
+# start, and none of the user's to use) are E's. A function, so that the arguments of the
 # script are not the ones it builds.
 start_host() {
     set -- PATH="$PATH" E_NO_DBUS_SESSION=1 E_TEST_BACKEND=buffer \
         E_TEST_MODULE=wl_test \
-        E_COMP_ENGINE=gl E_COMP_SIZE=1536x1152
+        E_TEST_COMP_ENGINE=gl E_COMP_SIZE=1536x1152
     for name in LD_LIBRARY_PATH LD_PRELOAD TMPDIR LANG LC_ALL MALLOC_PERTURB_ \
                 DRI_PRIME ASAN_OPTIONS UBSAN_OPTIONS LSAN_OPTIONS; do
         eval "value=\${$name:-}"
@@ -235,7 +235,7 @@ fi
 
 # In the background, and waited for, so that a signal is handled at once.
 WAYLAND_DISPLAY=$SOCKET E_TEST_HOST_DISPLAY=$SOCKET E_TEST_ENGINE=wayland_egl \
-    E_TEST_BACKEND=wl E_COMP_ENGINE=gl E_TEST_GL=1 \
+    E_TEST_BACKEND=wl E_TEST_COMP_ENGINE=gl E_TEST_GL=1 \
     sh "$(dirname "$0")/run-nested.sh" "$@" &
 INNER_PID=$!
 set +e

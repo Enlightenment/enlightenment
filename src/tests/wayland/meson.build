@@ -154,6 +154,11 @@ wl_protocol_tests = [
   ['headless-fullscreen', 'test_headless_fullscreen.c'],
   ['headless-saver', 'test_headless_saver.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '0.1'}],
+  # Run from inside a session that draws with GL, or that started locked: E
+  # draws with the engine the test asks for, and is not locked.
+  ['engine-from-session', 'test_engine.c', {'E_COMP_ENGINE': 'gl'}],
+  ['test-module-from-session', 'test_wl_test.c',
+   {'E_DESKLOCK_LOCKED': 'locked'}],
 ]
 
 tk_src = files('e_wl_testkit.c')
