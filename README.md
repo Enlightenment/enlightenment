@@ -264,6 +264,11 @@ E_WL_FORCE=buffer E_COMP_SIZE=1920x1080 E_MODULE_FORCE_LOAD=mymodule enlightenme
   the keyboard layout is applied with `setxkbmap` to that X server.
 * Stop it with SIGTERM to `enlightenment_start`: E asks to be sent SIGTERM
   when its parent goes away.
+* Set `E_NO_SYSTEM_POWER=1` when the machine is not this session's to turn
+  off: E then never halts, reboots, suspends or hibernates it, whether
+  from a menu, a key binding, the idle timeout or a low battery, and leaves
+  the power and suspend keys and the lid to logind. Logging out and
+  restarting E still work.
 
 What a module can use, all `E_API` of the installed headers:
 

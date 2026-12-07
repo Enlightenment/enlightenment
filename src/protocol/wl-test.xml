@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="22">
+  <interface name="wl_test" version="23">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -729,5 +729,18 @@
       </description>
       <arg name="chained" type="uint" summary="1 to forward from another handler"/>
     </request>
+
+    <request name="get_sys_actions" since="23">
+      <description summary="ask which system actions are possible">
+        Answers with a sys_actions event: what e_sys_action_possible_get()
+        says of each action, once E has heard from logind what the machine
+        can do, or that there is no logind, and its answer has settled.
+      </description>
+    </request>
+
+    <event name="sys_actions" since="23">
+      <arg name="possible" type="uint"
+           summary="bit (1 &lt;&lt; a) set for each possible E_Sys_Action a"/>
+    </event>
   </interface>
 </protocol>

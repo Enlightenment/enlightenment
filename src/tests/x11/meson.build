@@ -29,6 +29,10 @@ if not config_h.has('HAVE_WAYLAND_ONLY')
      {'E_TEST_MODULE': 'frame_test'}],
     ['x11-key-binding', executable('test_x11_key_binding', 'test_key_binding.c',
                                    dependencies: x11_test_deps)],
+    ['x11-no-system-power', executable('test_x11_no_system_power',
+                                       'test_no_system_power.c',
+                                       dependencies: x11_test_deps),
+     {'E_TEST_MODULE': 'sys_test', 'E_NO_SYSTEM_POWER': '1'}],
   ]
 
   # Two heads as well: a window on the right-hand screen is far from 0,0,

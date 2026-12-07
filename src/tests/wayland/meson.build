@@ -160,6 +160,7 @@ wl_protocol_tests = [
   ['test-module-from-session', 'test_wl_test.c',
    {'E_DESKLOCK_LOCKED': 'locked'}],
   ['zone-restart', 'test_zone_restart.c', {'E_TEST_RESTART': '1'}],
+  ['no-system-power', 'test_no_system_power.c', {'E_NO_SYSTEM_POWER': '1'}],
 ]
 
 tk_src = files('e_wl_testkit.c')

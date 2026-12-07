@@ -68,6 +68,33 @@ static Ecore_Timer *_e_sys_halt_reboot_timer = NULL;
 
 static Eina_Bool on_the_way_out = EINA_FALSE;
 
+/* E_NO_SYSTEM_POWER in the environment: the machine is not this E's to turn
+ * off or put to sleep, as when it is a second session of a user who has
+ * another one at the screen, or one that is only reached over the network.
+ * Leaving and restarting E itself stay possible. */
+static Eina_Bool _e_sys_power_disabled = EINA_FALSE;
+
+static Eina_Bool
+_e_sys_action_power_disabled(E_Sys_Action a)
+{
+   if (!_e_sys_power_disabled) return EINA_FALSE;
+   switch (a)
+     {
+      case E_SYS_HALT:
+      case E_SYS_HALT_NOW:
+      case E_SYS_REBOOT:
+      case E_SYS_SUSPEND:
+      case E_SYS_HIBERNATE:
+      case E_SYS_HYBRID_SUSPEND:
+      case E_SYS_SUSPEND_THEN_HIBERNATE:
+      case E_SYS_SUSPEND_MODE:
+        return EINA_TRUE;
+
+      default:
+        return EINA_FALSE;
+     }
+}
+
 E_API int E_EVENT_SYS_SUSPEND = -1;
 E_API int E_EVENT_SYS_RESUME = -1;
 
@@ -469,6 +496,7 @@ e_sys_init(void)
    Eldbus_Object *obj;
    Eldbus_Message *m;
 
+   _e_sys_power_disabled = !!getenv("E_NO_SYSTEM_POWER");
    conn = eldbus_connection_get(ELDBUS_CONNECTION_TYPE_SYSTEM);
    obj = eldbus_object_get(conn, "org.freedesktop.login1",
                            "/org/freedesktop/login1");
@@ -482,7 +510,8 @@ e_sys_init(void)
                                    NULL);
    eldbus_name_owner_get(conn, "org.freedesktop.login1",
                          _e_sys_systemd_exists_cb, NULL);
-   _e_sys_systemd_handle_inhibit();
+   /* The keys and the lid stay with logind, or with the E that has them. */
+   if (!_e_sys_power_disabled) _e_sys_systemd_handle_inhibit();
 
    if (login1_manger_proxy)
      {
@@ -572,6 +601,7 @@ e_sys_shutdown(void)
 E_API int
 e_sys_action_possible_get(E_Sys_Action a)
 {
+   if (_e_sys_action_power_disabled(a)) return 0;
    switch (a)
      {
       case E_SYS_EXIT:
@@ -615,6 +645,11 @@ e_sys_action_do(E_Sys_Action a, char *param)
 {
    int ret = 0;
 
+   if (_e_sys_action_power_disabled(a))
+     {
+        INF("E_NO_SYSTEM_POWER is set: system action %i is not done", a);
+        return 0;
+     }
    if (_e_sys_action_current != E_SYS_NONE)
      {
         _e_sys_current_action();
@@ -676,6 +711,11 @@ e_sys_action_raw_do(E_Sys_Action a, char *param)
 {
    int ret = 0;
 
+   if (_e_sys_action_power_disabled(a))
+     {
+        INF("E_NO_SYSTEM_POWER is set: system action %i is not done", a);
+        return 0;
+     }
    e_config_save_flush();
    if (_e_sys_action_current != E_SYS_NONE)
      {

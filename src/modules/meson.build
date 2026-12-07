@@ -74,6 +74,7 @@ mods = [
   'wl_test',
 # test-only, for the X11 tests; likewise gated on -Dtests in its own meson.build
   'frame_test',
+  'sys_test',
 ### XXX: disabled for now
 #  'wl_fb'
   'pants',
@@ -93,10 +94,10 @@ foreach m: mods
 
   opt = '-'.join(m.split('_'))
 
-  # wl_test and frame_test have no option of their own: each is gated on
-  # -Dtests in its own meson.build, so they always go through subdir() to
-  # make that decision.
-  if opt == 'wl-test' or opt == 'frame-test' or get_option(opt) == true
+  # wl_test, frame_test and sys_test have no option of their own: each is
+  # gated on -Dtests in its own meson.build, so they always go through
+  # subdir() to make that decision.
+  if opt == 'wl-test' or opt == 'frame-test' or opt == 'sys-test' or get_option(opt) == true
     subdir(m)
   else
     disable = true

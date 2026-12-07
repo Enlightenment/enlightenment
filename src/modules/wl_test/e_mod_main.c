@@ -15,6 +15,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include "wl-test-server-protocol.h"
+#include "../../tests/e_sys_probe.h"
 
 E_API E_Module_Api e_modapi = { E_MODULE_API_VERSION, "Wl_Test" };
 
@@ -40,6 +41,8 @@ static E_Client_Hook *_client_del_hook = NULL;
 /* Pending sync requests, drained from an ecore job so that one main loop
  * iteration has run before sync_done goes out. */
 static Eina_List *_pending_syncs = NULL;
+/* Wl_Test_Sys_Query: one per get_sys_actions that has no answer yet. */
+static Eina_List *_sys_queries = NULL;
 static Ecore_Job *_sync_job = NULL;
 
 #define FRAME_ZONES_MAX 4
@@ -64,6 +67,11 @@ typedef struct _Wl_Test_Frame_Listener
    Eina_Bool stamps_watch;
    Wl_Test_Frame_Zone zones[FRAME_ZONES_MAX];
 } Wl_Test_Frame_Listener;
+
+typedef struct _Wl_Test_Sys_Query
+{
+   struct wl_resource *resource; /* NULL once the client that asked is gone */
+} Wl_Test_Sys_Query;
 
 static Eina_List *_frame_listeners = NULL;
 
@@ -1466,6 +1474,27 @@ _wl_test_cb_crash(struct wl_client *client EINA_UNUSED, struct wl_resource *reso
    *(volatile int *)8 = 1;
 }
 
+static void
+_wl_test_cb_sys_possible(void *data, unsigned int possible)
+{
+   Wl_Test_Sys_Query *query = data;
+
+   _sys_queries = eina_list_remove(_sys_queries, query);
+   if (query->resource) wl_test_send_sys_actions(query->resource, possible);
+   free(query);
+}
+
+static void
+_wl_test_cb_get_sys_actions(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   Wl_Test_Sys_Query *query;
+
+   query = E_NEW(Wl_Test_Sys_Query, 1);
+   query->resource = resource;
+   _sys_queries = eina_list_append(_sys_queries, query);
+   e_sys_probe(_wl_test_cb_sys_possible, query);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1512,12 +1541,14 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_engine,
    _wl_test_cb_get_pointer,
    _wl_test_cb_crash,
+   _wl_test_cb_get_sys_actions,
 };
 
 static void
 _wl_test_cb_unbind(struct wl_resource *resource)
 {
    Wl_Test_Frame_Listener *fl;
+   Wl_Test_Sys_Query *query;
    Evas_Object *preview = wl_resource_get_user_data(resource);
    Wl_Test_Selection *sel = _wl_test_selection_find(resource);
    Eina_List *l, *ll;
@@ -1526,6 +1557,8 @@ _wl_test_cb_unbind(struct wl_resource *resource)
    if (sel) _wl_test_selection_free(sel);
    if (_trap.resource == resource) _wl_test_trap_clear();
    _pending_syncs = eina_list_remove(_pending_syncs, resource);
+   EINA_LIST_FOREACH(_sys_queries, l, query)
+     if (query->resource == resource) query->resource = NULL;
    EINA_LIST_FOREACH_SAFE(_frame_listeners, l, ll, fl)
      if (fl->resource == resource) _wl_test_frame_listener_free(fl);
 }
@@ -1555,7 +1588,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 22,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 23,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
