@@ -24,4 +24,5 @@ subdir('tiling')
 # offers every profile it finds installed. e-test-compositor stages them.
 if get_option('tests') == true
   subdir('wltest')
+  subdir('wltest-gesture')
 endif

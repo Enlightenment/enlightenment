@@ -23,6 +23,7 @@ static int gesture_capable_devices = 0;
 static E_Bindings_Swipe_Live_Update live_update;
 static void* live_update_data;
 static Eina_List *handlers = NULL;
+static Eina_Bool elput_initialized = EINA_FALSE;
 
 static Swipe_Stats*
 _find_swipe_gesture_recognizition(Elput_Device *dev)
@@ -188,11 +189,6 @@ _init_for_x11(void)
 {
    const char *device = NULL;
 
-   if (!elput_init())
-     {
-        ERR("Failed to init elput");
-        return;
-     }
    device = getenv("XDG_SEAT");
    if (!device) device = "seat0";
    manager = elput_manager_connect_gestures(device, 0);
@@ -206,7 +202,6 @@ _shutdown_for_x11(void)
 {
    elput_manager_disconnect(manager);
    manager = NULL;
-   elput_shutdown();
 }
 
 static int
@@ -244,6 +239,17 @@ e_gesture_init(void)
    // a normal mouse mostly... :)
    if (_detect_vm()) return 1;
 
+   /* The ELPUT_EVENT_* types only exist once elput is initialized. On
+    * Wayland that is done by the DRM output backend alone: the others
+    * (buffer, a window in X11 or in another compositor) have no input
+    * device of their own, and get no gesture. */
+   if (!elput_init())
+     {
+        ERR("Failed to init elput");
+        return 0;
+     }
+   elput_initialized = EINA_TRUE;
+
    if (e_comp->comp_type == E_PIXMAP_TYPE_X)
      {
         _init_for_x11();
@@ -277,10 +283,14 @@ e_gesture_shutdown(void)
         ecore_event_handler_del(hand);
      }
 
+   if (!elput_initialized) return 1;
+
    if (e_comp->comp_type == E_PIXMAP_TYPE_X)
      {
         _shutdown_for_x11();
      }
+   elput_shutdown();
+   elput_initialized = EINA_FALSE;
 
    return 1;
 }

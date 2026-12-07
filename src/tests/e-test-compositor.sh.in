@@ -10,6 +10,7 @@
 #   E_TEST_ARGS      extra command line arguments for enlightenment
 #   E_TEST_COMP_ENGINE  sw (default) | gl, passed on as E_COMP_ENGINE
 #   E_TEST_RESTART   set to start E as it starts after a restart
+#   E_TEST_PROFILE   configuration profile (default: wltest)
 #
 # E is not relocatable from its build directory: modules are renamed to
 # module.so on install and looked up under <libdir>/enlightenment/modules,
@@ -165,7 +166,7 @@ exec env \
     E_LOCALE_DIR="$STAGE@LOCALE_DIR@" \
     "$@" \
     E_COMP_ENGINE="${E_TEST_COMP_ENGINE:-sw}" \
-    E_CONF_PROFILE=wltest \
+    E_CONF_PROFILE="${E_TEST_PROFILE:-wltest}" \
     E_CONF_PROFILE_NOSAVE=1 \
     E_TEST_NO_DIALOGS=1 \
     E_TEST_NO_SPLASH=1 \

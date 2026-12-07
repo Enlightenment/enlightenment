@@ -71,6 +71,10 @@ test('wl-globals',
 wl_protocol_tests = [
   ['test-module', 'test_wl_test.c'],
   ['engine', 'test_engine.c'],
+  # E starts with the input devices of gestures asked for, on a backend that
+  # has none: nothing more to check than that it is there to answer.
+  ['gesture-without-input-devices', 'test_wl_test.c',
+   {'E_TEST_PROFILE': 'wltest-gesture'}],
   ['xdg-defunct-surfaces', 'test_xdg_defunct.c'],
   ['client-list', 'test_client_list.c'],
   ['client-action', 'test_client_action.c'],
