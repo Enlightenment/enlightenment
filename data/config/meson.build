@@ -19,8 +19,9 @@ subdir('default')
 subdir('standard')
 subdir('tiling')
 
-# Profile used by the Wayland test suite; only worth installing when the
-# tests are built.
+# Profiles used by the test suites. They are built, never installed: a
+# build with -Dtests=true is what every developer runs, and the wizard
+# offers every profile it finds installed. e-test-compositor stages them.
 if get_option('tests') == true
   subdir('wltest')
 endif

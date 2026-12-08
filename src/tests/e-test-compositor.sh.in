@@ -18,6 +18,10 @@
 # E is started from there. That stage is refreshed whenever ninja has run
 # since it was made, so what runs is always what was just built - never the
 # copy installed on the system.
+#
+# What only the tests use is built but never installed, so that installing
+# a -Dtests=true build does not put it on the system: stage_test_only() adds
+# it to the stage.
 
 set -eu
 
@@ -29,6 +33,23 @@ fi
 RUNDIR=$1
 BUILD_ROOT='@BUILD_ROOT@'
 STAGE='@BUILD_ROOT@/test-root'
+
+# The config profiles of the tests are the ones built in the tree that
+# 'meson install' did not install. A profile that is no longer built, after
+# a reconfigure or a switch of branch, leaves its directory behind empty.
+stage_test_only() {
+    for built in "$BUILD_ROOT"/data/config/*/; do
+        if [ ! -f "$built/e.cfg" ]; then
+            continue
+        fi
+        profile=$(basename "$built")
+        staged="$STAGE@CONFIG_DIR@/$profile"
+        if [ ! -d "$staged" ]; then
+            mkdir -p "$staged"
+            cp "$built"/*.cfg "$staged"/
+        fi
+    done
+}
 
 # Parallel tests all come through here, and only one of them may install.
 # 'meson install' does not rebuild (--no-rebuild): 'meson test' has already
@@ -70,6 +91,7 @@ stage_build() {
             cat "$log" >&2
             exit 1
         fi
+        stage_test_only
         touch "$stamp"
     fi
 
