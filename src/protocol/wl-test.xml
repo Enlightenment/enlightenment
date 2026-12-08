@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="23">
+  <interface name="wl_test" version="24">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -742,5 +742,41 @@
       <arg name="possible" type="uint"
            summary="bit (1 &lt;&lt; a) set for each possible E_Sys_Action a"/>
     </event>
+
+    <request name="frame_keep" since="24">
+      <description summary="keep the next frame of a listener">
+        The listener keeps the next frame of the first zone it is told of
+        past its callback: the descriptor of its dmabuf, as
+        e_comp_canvas_frame_dmabuf_get() gives it, and, with hold set, the
+        frame itself through e_comp_canvas_frame_hold(). What it kept
+        before is dropped first. A frame with no dmabuf is not kept.
+      </description>
+      <arg name="id" type="uint" summary="number of the listener"/>
+      <arg name="hold" type="uint" summary="1 to hold the frame, 0 for the descriptor alone"/>
+    </request>
+
+    <request name="get_kept" since="24">
+      <description summary="read a pixel of the frame a listener kept">
+        Answers with a kept event: the pixel as the dmabuf holds it now,
+        which is the one of the frame for as long as the frame is held.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="x" type="int" summary="zone-relative"/>
+      <arg name="y" type="int"/>
+    </request>
+
+    <event name="kept" since="24">
+      <arg name="id" type="uint"/>
+      <arg name="state" type="uint"
+           summary="0 if no frame is kept, 1 if its descriptor is, 3 if the frame is held too"/>
+      <arg name="argb" type="uint" summary="0 if nothing is kept or it cannot be read"/>
+    </event>
+
+    <request name="frame_drop" since="24">
+      <description summary="let go of the frame a listener kept">
+        Closes the descriptor and ends the hold, if there is one.
+      </description>
+      <arg name="id" type="uint"/>
+    </request>
   </interface>
 </protocol>

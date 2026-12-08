@@ -1160,6 +1160,15 @@ _e_comp_canvas_frame_render_post(void *data EINA_UNUSED, Evas *e EINA_UNUSED, vo
  * the canvas calls the render-post callbacks, and it goes back at the end of
  * that render-post. */
 static Ecore_Evas_Gl_Drm_Frame *_e_comp_canvas_gl_frame = NULL;
+/* The holds of listeners on a frame of the canvas: once E is done with the
+ * frame it is theirs, and goes back to the canvas with the last of them. */
+struct _E_Comp_Canvas_Frame_Hold
+{
+   Ecore_Evas_Gl_Drm_Frame *frame;
+   unsigned int count;
+};
+/* That of _e_comp_canvas_gl_frame, NULL while no listener holds it. */
+static E_Comp_Canvas_Frame_Hold *_e_comp_canvas_gl_hold = NULL;
 /* What changed since the frame given to this consumer before, as the canvas
  * says, which is not what Evas redrew in this render: the first frame after
  * the callbacks are set, and one after a render that was held back, cover
@@ -1180,7 +1189,9 @@ static void
 _e_comp_canvas_gl_frame_release(void)
 {
    if (!_e_comp_canvas_gl_frame) return;
-   ecore_evas_gl_drm_frame_release(_e_comp_canvas_gl_frame);
+   if (!_e_comp_canvas_gl_hold)
+     ecore_evas_gl_drm_frame_release(_e_comp_canvas_gl_frame);
+   _e_comp_canvas_gl_hold = NULL;
    _e_comp_canvas_gl_frame = NULL;
 }
 
@@ -1534,5 +1545,42 @@ e_comp_canvas_frame_dmabuf_get(const E_Comp_Canvas_Frame *frame, E_Comp_Canvas_F
    (void)frame;
    (void)dmabuf;
    return EINA_FALSE;
+#endif
+}
+
+E_API E_Comp_Canvas_Frame_Hold *
+e_comp_canvas_frame_hold(const E_Comp_Canvas_Frame *frame)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   EINA_SAFETY_ON_NULL_RETURN_VAL(frame, NULL);
+   if (!_e_comp_canvas_gl_frame) return NULL;
+   if (!_e_comp_canvas_gl_hold)
+     {
+        _e_comp_canvas_gl_hold = calloc(1, sizeof(E_Comp_Canvas_Frame_Hold));
+        if (!_e_comp_canvas_gl_hold) return NULL;
+        _e_comp_canvas_gl_hold->frame = _e_comp_canvas_gl_frame;
+     }
+   _e_comp_canvas_gl_hold->count++;
+   return _e_comp_canvas_gl_hold;
+#else
+   (void)frame;
+   return NULL;
+#endif
+}
+
+E_API void
+e_comp_canvas_frame_release(E_Comp_Canvas_Frame_Hold *hold)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   EINA_SAFETY_ON_NULL_RETURN(hold);
+   hold->count--;
+   if (hold->count) return;
+   /* Released inside the listeners' walk: the frame is still E's to read
+    * for the listeners after this one, and to give back. */
+   if (hold == _e_comp_canvas_gl_hold) _e_comp_canvas_gl_hold = NULL;
+   else ecore_evas_gl_drm_frame_release(hold->frame);
+   free(hold);
+#else
+   (void)hold;
 #endif
 }

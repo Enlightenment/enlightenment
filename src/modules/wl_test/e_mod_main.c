@@ -65,6 +65,10 @@ typedef struct _Wl_Test_Frame_Listener
    int x, y;
    E_Comp_Canvas_Frame_Listener *listener; /* NULL once deleted from a callback */
    Eina_Bool stamps_watch;
+   /* frame_keep: what to do with the next frame, and what was kept. */
+   Eina_Bool keep_next, keep_hold, kept;
+   E_Comp_Canvas_Frame_Dmabuf kept_dmabuf;
+   E_Comp_Canvas_Frame_Hold *hold;
    Wl_Test_Frame_Zone zones[FRAME_ZONES_MAX];
 } Wl_Test_Frame_Listener;
 
@@ -762,8 +766,23 @@ _wl_test_frame_listener_find(struct wl_resource *resource, unsigned int id)
 }
 
 static void
+_wl_test_frame_kept_drop(Wl_Test_Frame_Listener *fl)
+{
+   unsigned int i;
+
+   if (fl->kept)
+     {
+        for (i = 0; i < fl->kept_dmabuf.plane_count; i++)
+          close(fl->kept_dmabuf.fd[i]);
+     }
+   fl->kept = EINA_FALSE;
+   E_FREE_FUNC(fl->hold, e_comp_canvas_frame_release);
+}
+
+static void
 _wl_test_frame_listener_free(Wl_Test_Frame_Listener *fl)
 {
+   _wl_test_frame_kept_drop(fl);
    _frame_listeners = eina_list_remove(_frame_listeners, fl);
    if (fl->listener) e_comp_canvas_frame_listener_del(fl->listener);
    free(fl);
@@ -828,6 +847,14 @@ _wl_test_cb_frame(void *data, const E_Comp_Canvas_Frame *frame)
    fz->pixels_ok = _wl_test_frame_pixel(frame, fl->x, fl->y, &fz->pixels_w,
                                         &fz->pixels_h, &fz->pixels_stride,
                                         &fz->argb);
+
+   if ((fl->keep_next) && (!zone->num) &&
+       (e_comp_canvas_frame_dmabuf_get(frame, &fl->kept_dmabuf)))
+     {
+        fl->keep_next = EINA_FALSE;
+        fl->kept = EINA_TRUE;
+        if (fl->keep_hold) fl->hold = e_comp_canvas_frame_hold(frame);
+     }
 
    if (fl->stamps_watch)
      {
@@ -1475,6 +1502,42 @@ _wl_test_cb_crash(struct wl_client *client EINA_UNUSED, struct wl_resource *reso
 }
 
 static void
+_wl_test_cb_frame_keep(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id, uint32_t hold)
+{
+   Wl_Test_Frame_Listener *fl = _wl_test_frame_listener_find(resource, id);
+
+   if (!fl) return;
+   _wl_test_frame_kept_drop(fl);
+   fl->keep_next = EINA_TRUE;
+   fl->keep_hold = !!hold;
+}
+
+static void
+_wl_test_cb_get_kept(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id, int32_t x, int32_t y)
+{
+   Wl_Test_Frame_Listener *fl = _wl_test_frame_listener_find(resource, id);
+   unsigned int argb = 0;
+
+   if ((!fl) || (!fl->kept))
+     {
+        wl_test_send_kept(resource, id, 0, 0);
+        return;
+     }
+   if ((x >= 0) && (y >= 0) && (x < fl->kept_dmabuf.zone.w) && (y < fl->kept_dmabuf.zone.h))
+     _wl_test_dmabuf_pixel(&fl->kept_dmabuf, fl->kept_dmabuf.zone.x + x,
+                           fl->kept_dmabuf.zone.y + y, &argb);
+   wl_test_send_kept(resource, id, fl->hold ? 3 : 1, argb);
+}
+
+static void
+_wl_test_cb_frame_drop(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id)
+{
+   Wl_Test_Frame_Listener *fl = _wl_test_frame_listener_find(resource, id);
+
+   if (fl) _wl_test_frame_kept_drop(fl);
+}
+
+static void
 _wl_test_cb_sys_possible(void *data, unsigned int possible)
 {
    Wl_Test_Sys_Query *query = data;
@@ -1542,6 +1605,9 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_pointer,
    _wl_test_cb_crash,
    _wl_test_cb_get_sys_actions,
+   _wl_test_cb_frame_keep,
+   _wl_test_cb_get_kept,
+   _wl_test_cb_frame_drop,
 };
 
 static void
@@ -1588,7 +1654,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 23,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 24,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

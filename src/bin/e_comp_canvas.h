@@ -2,6 +2,7 @@
 
 typedef struct _E_Comp_Canvas_Frame E_Comp_Canvas_Frame;
 typedef struct _E_Comp_Canvas_Frame_Dmabuf E_Comp_Canvas_Frame_Dmabuf;
+typedef struct _E_Comp_Canvas_Frame_Hold E_Comp_Canvas_Frame_Hold;
 typedef struct _E_Comp_Canvas_Frame_Listener E_Comp_Canvas_Frame_Listener;
 typedef void (*E_Comp_Canvas_Frame_Cb)(void *data, const E_Comp_Canvas_Frame *frame);
 
@@ -142,7 +143,8 @@ struct _E_Comp_Canvas_Frame_Dmabuf
  * Each call makes new descriptors, which the caller closes, plane_count of
  * them. They stay valid after cb returns, but the buffer is only the frame
  * inside cb: E gives it back to the canvas then, which draws in it again.
- * Read it inside cb, or copy it. The GPU may still be drawing when cb runs
+ * Read it inside cb, or copy it, or keep the frame with
+ * e_comp_canvas_frame_hold(). The GPU may still be drawing when cb runs
  * and no fence goes with the frame: a consumer that maps the dmabuf brackets
  * each read with DMA_BUF_IOCTL_SYNC of <linux/dma-buf.h>, start and end,
  * which waits for it. Exporting is not free: ask once per frame and zone.
@@ -157,6 +159,26 @@ struct _E_Comp_Canvas_Frame_Dmabuf
  * buffer is gone, and it is what is missing here; until then an import left
  * behind is only wasted memory, since an id never comes back. */
 E_API Eina_Bool e_comp_canvas_frame_dmabuf_get(const E_Comp_Canvas_Frame *frame, E_Comp_Canvas_Frame_Dmabuf *dmabuf);
+
+/* Keeps the buffer of a frame of a GL canvas as that frame after cb returns,
+ * for a consumer that hands the dmabuf of e_comp_canvas_frame_dmabuf_get()
+ * to something that reads it later, as an import into another device does.
+ * The canvas does not draw in a buffer that is held.
+ *
+ * Call it inside cb. It returns NULL where the frame has no buffer to keep:
+ * on every canvas but the one e_comp_canvas_frame_dmabuf_get() serves. Each
+ * hold is ended once with e_comp_canvas_frame_release(), from the main
+ * loop, inside cb or at any time after, also after the listener was deleted
+ * and after the canvas was resized. The zones of a canvas share its buffer:
+ * the frames of one render hold the same one, and it goes back to the canvas
+ * when the last hold on it ends.
+ *
+ * The canvas has few buffers (four with Mesa) and stops rendering while all
+ * of them are held: what changes meanwhile is drawn, in one frame, when one
+ * comes back. Hold a frame for as long as it is being read, not for as long
+ * as it is shown. */
+E_API E_Comp_Canvas_Frame_Hold *e_comp_canvas_frame_hold(const E_Comp_Canvas_Frame *frame);
+E_API void e_comp_canvas_frame_release(E_Comp_Canvas_Frame_Hold *hold);
 
 /* the following functions are used for adjusting root window coordinates
  * to/from canvas coordinates.

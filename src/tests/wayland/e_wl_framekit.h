@@ -15,7 +15,7 @@
 
 #include "e_wl_testkit.h"
 
-#define FK_WL_TEST_VERSION 17
+#define FK_WL_TEST_VERSION 24
 
 typedef struct
 {
@@ -28,6 +28,8 @@ typedef struct
    int pixels_w, pixels_h;
    /* The last answer to get_screensaver, -1 if none. */
    int saver;
+   /* The last answer to get_kept. */
+   unsigned int kept_state, kept_argb;
 } Fk;
 
 /* A buffer the client repaints in place and commits again. */
@@ -66,10 +68,22 @@ _fk_screensaver(void *data, struct wl_test *t __attribute__((unused)),
    fk->saver = !!on;
 }
 
+static void
+_fk_kept(void *data, struct wl_test *t __attribute__((unused)),
+         uint32_t id __attribute__((unused)), uint32_t state, uint32_t argb)
+{
+   Fk *fk = data;
+
+   fk->kept_state = state;
+   fk->kept_argb = argb;
+   fk->answered = 1;
+}
+
 static const struct wl_test_listener _fk_listener =
 {
    .frames = _fk_frames,
-   .screensaver = _fk_screensaver
+   .screensaver = _fk_screensaver,
+   .kept = _fk_kept
 };
 
 static void
@@ -100,6 +114,16 @@ fk_frames_get(Fk *fk, unsigned int id)
    wl_test_get_frames(fk->tester, id, 0);
    tk_sync(fk->tk);
    if (!fk->answered) tk_fail(fk->tk, "no answer to get_frames(%u)", id);
+}
+
+/* The frame the listener kept after frame_keep, and its pixel x,y now. */
+static void
+fk_kept_get(Fk *fk, unsigned int id, int x, int y)
+{
+   fk->answered = 0;
+   wl_test_get_kept(fk->tester, id, x, y);
+   tk_sync(fk->tk);
+   if (!fk->answered) tk_fail(fk->tk, "no answer to get_kept(%u)", id);
 }
 
 /* Until the listener has read this pixel through a frame. */
