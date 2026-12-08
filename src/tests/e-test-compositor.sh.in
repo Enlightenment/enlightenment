@@ -34,9 +34,11 @@ RUNDIR=$1
 BUILD_ROOT='@BUILD_ROOT@'
 STAGE='@BUILD_ROOT@/test-root'
 
-# The config profiles of the tests are the ones built in the tree that
-# 'meson install' did not install. A profile that is no longer built, after
-# a reconfigure or a switch of branch, leaves its directory behind empty.
+# The config profiles and the modules of the tests are the ones built in the
+# tree that 'meson install' did not install. The install script renames
+# every module it installs to module.so, and this does the same. A profile
+# that is no longer built, after a reconfigure or a switch of branch, leaves
+# its directory behind empty.
 stage_test_only() {
     for built in "$BUILD_ROOT"/data/config/*/; do
         if [ ! -f "$built/e.cfg" ]; then
@@ -47,6 +49,15 @@ stage_test_only() {
         if [ ! -d "$staged" ]; then
             mkdir -p "$staged"
             cp "$built"/*.cfg "$staged"/
+        fi
+    done
+
+    for built in "$BUILD_ROOT"/src/modules/*.so; do
+        module=$(basename "$built" .so)
+        staged="$STAGE@MODULE_DIR@/$module"
+        if [ ! -d "$staged" ]; then
+            mkdir -p "$staged/@MODULE_ARCH@"
+            cp "$built" "$staged/@MODULE_ARCH@/module.so"
         fi
     done
 }

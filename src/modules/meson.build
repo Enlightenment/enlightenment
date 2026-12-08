@@ -83,6 +83,7 @@ mods = [
 foreach m: mods
   disable      = false
   no_icon      = false
+  test_only    = false
   cargs        = ''
   data         = []
   deps         = deps_e
@@ -111,7 +112,9 @@ foreach m: mods
                                         join_paths('.', m),
                                         _inc2)
     _conf         = 'USE_MODULE_' + m.underscorify().to_upper()
-    module_files += join_paths(_dir_bin, m + '.so')
+    if test_only == false
+      module_files += join_paths(_dir_bin, m + '.so')
+    endif
 
     if no_icon == true
       _data = []
@@ -136,7 +139,7 @@ foreach m: mods
                     name_prefix        : '',
                     dependencies       : [ module_deps, deps ],
                     install_dir        : _dir_bin,
-                    install            : true,
+                    install            : not test_only,
                     link_args          : '-Wl,--unresolved-symbols=ignore-all'
                    )
     else
@@ -146,7 +149,7 @@ foreach m: mods
                     name_prefix        : '',
                     dependencies       : [ module_deps, deps ],
                     install_dir        : _dir_bin,
-                    install            : true,
+                    install            : not test_only,
                     link_args          : '-Wl,--unresolved-symbols=ignore-all'
                    )
     endif
