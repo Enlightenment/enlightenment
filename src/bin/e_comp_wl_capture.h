@@ -86,12 +86,6 @@ EINTERN void e_comp_wl_capture_source_resized(E_Comp_Wl_Capture_Source *source);
 /* The thing captured is gone: sessions are sent stopped, for good. */
 EINTERN void e_comp_wl_capture_source_stopped(E_Comp_Wl_Capture_Source *source);
 
-/* DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 and DRM_FORMAT_MOD_LINEAR, of
- * drm_fourcc.h, which the build does not need otherwise. */
-#define E_COMP_WL_CAPTURE_DRM_XRGB8888 0x34325258
-#define E_COMP_WL_CAPTURE_DRM_ARGB8888 0x34325241
-#define E_COMP_WL_CAPTURE_DRM_MOD_LINEAR 0
-
 /* What render() of a source does to write a frame from pixels it has. Copies
  * the rows of damage, clipped to w x h, from rows of 32 bits pixels at
  * src_stride to pixels at stride, with alpha or-ed in each: 0xff000000 for
@@ -100,22 +94,19 @@ EINTERN void e_comp_wl_capture_rows_copy(void *pixels, int stride, const unsigne
                                          int src_stride, uint32_t alpha, int w, int h,
                                          const Eina_Rectangle *damage, unsigned int count);
 
-/* A linear plane of a dmabuf of 32 bits pixels: its file descriptor, where
- * its first row is, its stride and how many rows the buffer has. */
-typedef struct
-{
-   int fd;
-   unsigned int offset, stride;
-   int h;
-} E_Comp_Wl_Capture_Plane;
+/* Reads w x h pixels at x, y of a frame the GPU draws, into pixels, rows
+ * stride bytes apart, each 0xAARRGGBB. EINA_FALSE when it cannot. */
+typedef Eina_Bool (*E_Comp_Wl_Capture_Read_Cb)(void *data, int x, int y, int w, int h,
+                                               void *pixels, int stride);
 
-/* The same, from the pixels of plane that start at x, y in it, read as the
- * GPU is done with them. EINA_FALSE when they cannot be read. */
-EINTERN Eina_Bool e_comp_wl_capture_dmabuf_rows_copy(const E_Comp_Wl_Capture_Plane *plane,
-                                                     int x, int y, void *pixels, int stride,
-                                                     uint32_t alpha, int w, int h,
-                                                     const Eina_Rectangle *damage,
-                                                     unsigned int count);
+/* What render() of a source does to write a frame from a source that read_cb()
+ * reads: calls it for each rectangle of damage, clipped to w x h, with the
+ * place of that rectangle in pixels, which has the size of the frame. Stops
+ * and returns EINA_FALSE at the first read that fails. */
+EINTERN Eina_Bool e_comp_wl_capture_damage_read(void *pixels, int stride, int w, int h,
+                                                const Eina_Rectangle *damage,
+                                                unsigned int count,
+                                                E_Comp_Wl_Capture_Read_Cb read_cb, void *data);
 
 /* Creates ext_image_copy_capture_manager_v1 and the source factories. */
 EINTERN Eina_Bool e_comp_wl_capture_init(void);

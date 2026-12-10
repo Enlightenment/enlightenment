@@ -13,9 +13,6 @@
 #include "e_comp_wl_capture.h"
 #include "ext-image-capture-source-v1-server-protocol.h"
 #include "ext-image-copy-capture-v1-server-protocol.h"
-#include <linux/dma-buf.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
 
 /* The rectangles kept for a session or a frame before they are merged into
  * their bounding box. */
@@ -146,30 +143,26 @@ e_comp_wl_capture_rows_copy(void *pixels, int stride, const unsigned char *src, 
 }
 
 EINTERN Eina_Bool
-e_comp_wl_capture_dmabuf_rows_copy(const E_Comp_Wl_Capture_Plane *plane, int x, int y,
-                                   void *pixels, int stride, uint32_t alpha, int w, int h,
-                                   const Eina_Rectangle *damage, unsigned int count)
+e_comp_wl_capture_damage_read(void *pixels, int stride, int w, int h,
+                              const Eina_Rectangle *damage, unsigned int count,
+                              E_Comp_Wl_Capture_Read_Cb read_cb, void *data)
 {
-   struct dma_buf_sync sync = { 0 };
-   const unsigned char *map;
-   size_t size = plane->offset + ((size_t)plane->stride * plane->h);
+   unsigned int i;
 
-   map = mmap(NULL, size, PROT_READ, MAP_SHARED, plane->fd, 0);
-   if (map == MAP_FAILED) return EINA_FALSE;
-   sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
-   if (ioctl(plane->fd, DMA_BUF_IOCTL_SYNC, &sync))
+   for (i = 0; i < count; i++)
      {
-        ERR("cannot wait for the GPU to finish a frame");
-        munmap((void *)map, size);
-        return EINA_FALSE;
+        int x = damage[i].x, y = damage[i].y;
+        int x2 = damage[i].x + damage[i].w, y2 = damage[i].y + damage[i].h;
+
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x2 > w) x2 = w;
+        if (y2 > h) y2 = h;
+        if ((x2 <= x) || (y2 <= y)) continue;
+        if (!read_cb(data, x, y, x2 - x, y2 - y,
+                     (unsigned char *)pixels + ((size_t)y * stride) + ((size_t)x * 4), stride))
+          return EINA_FALSE;
      }
-   e_comp_wl_capture_rows_copy(pixels, stride,
-                               map + plane->offset + ((size_t)y * plane->stride) + ((size_t)x * 4),
-                               plane->stride, alpha, w, h, damage, count);
-   sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-   if (ioctl(plane->fd, DMA_BUF_IOCTL_SYNC, &sync))
-     ERR("cannot end the read of a frame");
-   munmap((void *)map, size);
    return EINA_TRUE;
 }
 

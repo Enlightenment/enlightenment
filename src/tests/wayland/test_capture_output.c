@@ -733,6 +733,53 @@ _damage_clip(void)
    tk_disconnect(tk);
 }
 
+/* A client's buffer needs rows no further apart than its pixels: it can be
+ * a number of bytes that is not a multiple of 4, and then what lies between
+ * its rows stays as the client had it. */
+static void
+_stride_padded(void)
+{
+   Ck ck;
+   Tk *tk = tk_connect(PROG);
+   Ck_Session s;
+   Ck_Frame f;
+   unsigned char *bytes;
+   int x, y, k;
+
+   ck_init(&ck, tk);
+   ck_session_output(&ck, &s, tk_bind(tk, &wl_output_interface, 4), 0);
+   memset(&f, 0, sizeof(f));
+   f.w = s.w;
+   f.h = s.h;
+   f.stride = (f.w * 4) + 6;
+   f.buffer = ck_shm_buffer(&ck, f.w, f.h, f.stride, WL_SHM_FORMAT_XRGB8888, &f.pixels, NULL);
+   bytes = (unsigned char *)f.pixels;
+   memset(bytes, 0xa5, (size_t)f.stride * f.h);
+   ck_frame_begin_buffer(&s, &f, f.buffer);
+   ck_frame_wait(&ck, &f);
+   if (!f.ready) tk_fail(tk, "stride-padded: the frame failed with reason %u", f.reason);
+   for (y = 0; y < f.h; y++)
+     {
+        for (k = f.w * 4; k < f.stride; k++)
+          if (bytes[((size_t)y * f.stride) + k] != 0xa5)
+            tk_fail(tk, "stride-padded: the byte %d of the row %d, past its pixels, was written",
+                    k, y);
+     }
+   for (y = 5; y < f.h; y += (f.h / 2))
+     for (x = 5; x < f.w; x += (f.w / 2))
+       {
+          uint32_t pixel, want;
+
+          memcpy(&pixel, bytes + ((size_t)y * f.stride) + ((size_t)x * 4), sizeof(pixel));
+          want = _screen_pixel(x, y);
+          if (pixel != want)
+            tk_fail(tk, "stride-padded: %#x at %d,%d, the screen has %#x", pixel, x, y, want);
+       }
+   ck_frame_end(&f);
+   ext_image_copy_capture_session_v1_destroy(s.session);
+   tk_disconnect(tk);
+}
+
 /* A buffer one pixel too narrow, and one of a format the session did not
  * offer. */
 static void
@@ -934,6 +981,7 @@ _removed(Tk_Toplevel *top, Screen *screen)
    Ck_Frame f;
    Ck ck;
    Tk *tk = tk_connect(PROG);
+   int i;
 
    ck_init(&ck, tk);
    wl_test_zone_add(ctx.tester, 200, 200, 400, 300);
@@ -952,6 +1000,20 @@ _removed(Tk_Toplevel *top, Screen *screen)
    ck_frame_begin(&ck, &s, &f, WL_SHM_FORMAT_XRGB8888);
    ck_frame_wait(&ck, &f);
    if (!f.ready) tk_fail(tk, "removed: the first frame failed with reason %u", f.reason);
+   /* The zone is at 200,200 of the canvas, and the halves of the screen
+    * meet at the middle of the canvas: 312 pixels into the zone */
+   for (i = 0; i < 2; i++)
+     {
+        int x = i ? 350 : 50;
+        uint32_t want = _screen_pixel(200 + x, 250);
+
+        if (ck_pixel(&f, x, 50) != want)
+          tk_fail(tk, "removed: the second output has %#x at %d,50, the canvas %#x at %d,250",
+                  ck_pixel(&f, x, 50), x, want, 200 + x);
+        if (want != (i ? RIGHT : LEFT))
+          tk_fail(tk, "removed: the canvas has %#x at %d,250, wanted %#x", want, 200 + x,
+                  i ? RIGHT : LEFT);
+     }
    ck_frame_end(&f);
    _idle_frame(&ck, &s, &f, NULL, 0);
    wl_test_output_remove(ctx.tester, 1);
@@ -1103,6 +1165,7 @@ main(void)
    _changed_unasked(&ck, &s, top, &screen);
    _churn(&ck, &s, top, &screen);
    _damage_clip();
+   _stride_padded();
    _errors();
    _constraints_fail();
    _truncated_capture();

@@ -165,6 +165,17 @@ struct _E_Comp_Canvas_Frame_Dmabuf
  * behind is only wasted memory, since an id never comes back. */
 E_API Eina_Bool e_comp_canvas_frame_dmabuf_get(const E_Comp_Canvas_Frame *frame, E_Comp_Canvas_Frame_Dmabuf *dmabuf);
 
+/* Reads w x h pixels at x, y of the zone of a frame of the GL canvas that
+ * e_comp_canvas_frame_dmabuf_get() serves, with the GPU, into pixels: rows
+ * stride bytes apart (at least w * 4), each pixel 0xAARRGGBB with an alpha
+ * of 0xff, as ecore_evas_gl_drm_frame_pixels_read() says. x and y are
+ * relative to the zone. Returns EINA_FALSE, and writes nothing, where there
+ * is no such frame, when E is built against an EFL without it, and when the
+ * rectangle is not inside the zone or the zone not inside the canvas. Unlike
+ * a mapping of the dmabuf it is fast, whatever the GPU. */
+EINTERN Eina_Bool e_comp_canvas_frame_pixels_read(const E_Comp_Canvas_Frame *frame, int x, int y,
+                                                  int w, int h, void *pixels, int stride);
+
 /* Keeps the buffer of a frame of a GL canvas as that frame after cb returns,
  * for a consumer that hands the dmabuf of e_comp_canvas_frame_dmabuf_get()
  * to something that reads it later, as an import into another device does.

@@ -168,34 +168,22 @@ _e_comp_wl_capture_output_source_size_get(void *impl, int *w, int *h)
    *h = os->h;
 }
 
-/* The frame of a GL canvas, a linear dmabuf. */
 static Eina_Bool
-_e_comp_wl_capture_output_dmabuf_copy(Output_Source *os, const E_Comp_Canvas_Frame *frame,
-                                      void *pixels, int stride, const Eina_Rectangle *damage,
-                                      unsigned int count)
+_e_comp_wl_capture_output_cb_read(void *data, int x, int y, int w, int h, void *pixels,
+                                  int stride)
 {
-   E_Comp_Canvas_Frame_Dmabuf dmabuf;
-   E_Comp_Wl_Capture_Plane plane;
-   Eina_Bool ok = EINA_FALSE;
-   unsigned int i;
+   return e_comp_canvas_frame_pixels_read(data, x, y, w, h, pixels, stride);
+}
 
-   if (!e_comp_canvas_frame_dmabuf_get(frame, &dmabuf)) return EINA_FALSE;
-   if ((dmabuf.format == E_COMP_WL_CAPTURE_DRM_XRGB8888) &&
-       (dmabuf.modifier == E_COMP_WL_CAPTURE_DRM_MOD_LINEAR) &&
-       (dmabuf.plane_count == 1) && (dmabuf.zone.w == os->w) && (dmabuf.zone.h == os->h) &&
-       (dmabuf.zone.x >= 0) && (dmabuf.zone.y >= 0) &&
-       ((dmabuf.zone.x + dmabuf.zone.w) <= dmabuf.w) &&
-       ((dmabuf.zone.y + dmabuf.zone.h) <= dmabuf.h))
-     {
-        plane.fd = dmabuf.fd[0];
-        plane.offset = dmabuf.offset[0];
-        plane.stride = dmabuf.stride[0];
-        plane.h = dmabuf.h;
-        ok = e_comp_wl_capture_dmabuf_rows_copy(&plane, dmabuf.zone.x, dmabuf.zone.y, pixels,
-                                                stride, 0xff000000, os->w, os->h, damage, count);
-     }
-   for (i = 0; i < dmabuf.plane_count; i++) close(dmabuf.fd[i]);
-   return ok;
+/* The frame of a GL canvas, read with the GPU. */
+static Eina_Bool
+_e_comp_wl_capture_output_gpu_copy(Output_Source *os, const E_Comp_Canvas_Frame *frame,
+                                   void *pixels, int stride, const Eina_Rectangle *damage,
+                                   unsigned int count)
+{
+   if ((os->zone->w != os->w) || (os->zone->h != os->h)) return EINA_FALSE;
+   return e_comp_wl_capture_damage_read(pixels, stride, os->w, os->h, damage, count,
+                                        _e_comp_wl_capture_output_cb_read, (void *)frame);
 }
 
 /* The memory of the buffer canvas of the headless backend, which holds all of
@@ -221,7 +209,7 @@ _e_comp_wl_capture_output_canvas_copy(Output_Source *os, void *pixels, int strid
 }
 
 /* Writes the damage of the zone out of a frame, from the memory of the
- * buffer canvas or from the dmabuf of the GL one. EINA_FALSE if the canvas
+ * buffer canvas or with the GPU from the GL one. EINA_FALSE if the canvas
  * gives neither, or the zone is not the size the sessions were told. */
 static Eina_Bool
 _e_comp_wl_capture_output_frame_copy(Output_Source *os, const E_Comp_Canvas_Frame *frame,
@@ -239,7 +227,7 @@ _e_comp_wl_capture_output_frame_copy(Output_Source *os, const E_Comp_Canvas_Fram
                                     count);
         return EINA_TRUE;
      }
-   return _e_comp_wl_capture_output_dmabuf_copy(os, frame, pixels, stride, damage, count);
+   return _e_comp_wl_capture_output_gpu_copy(os, frame, pixels, stride, damage, count);
 }
 
 /* The image of the snapshot object, as of the frame told of last. */

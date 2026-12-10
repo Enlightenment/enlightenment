@@ -1592,6 +1592,38 @@ e_comp_canvas_frame_dmabuf_get(const E_Comp_Canvas_Frame *frame, E_Comp_Canvas_F
 #endif
 }
 
+EINTERN Eina_Bool
+e_comp_canvas_frame_pixels_read(const E_Comp_Canvas_Frame *frame, int x, int y, int w, int h,
+                                void *pixels, int stride)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   const E_Zone *zone;
+   int cw, ch;
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(frame, EINA_FALSE);
+   if (!_e_comp_canvas_gl_frame) return EINA_FALSE;
+
+   zone = frame->zone;
+   ecore_evas_gl_drm_frame_size_get(_e_comp_canvas_gl_frame, &cw, &ch);
+   if ((zone->x < 0) || (zone->y < 0) || (zone->x + zone->w > cw) ||
+       (zone->y + zone->h > ch) || (x < 0) || (y < 0) || (w < 1) || (h < 1) ||
+       (w > (zone->w - x)) || (h > (zone->h - y)))
+     return EINA_FALSE;
+
+   return ecore_evas_gl_drm_frame_pixels_read(_e_comp_canvas_gl_frame, zone->x + x, zone->y + y,
+                                              w, h, pixels, stride);
+#else
+   (void)frame;
+   (void)x;
+   (void)y;
+   (void)w;
+   (void)h;
+   (void)pixels;
+   (void)stride;
+   return EINA_FALSE;
+#endif
+}
+
 E_API E_Comp_Canvas_Frame_Hold *
 e_comp_canvas_frame_hold(const E_Comp_Canvas_Frame *frame)
 {
