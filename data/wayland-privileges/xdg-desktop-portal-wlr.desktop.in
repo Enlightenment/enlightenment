@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=xdg-desktop-portal-wlr
+Exec=@PORTAL_WLR@
+NoDisplay=true
+X-Enlightenment-Wayland-Privileges=screen_capture;

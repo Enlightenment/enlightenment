@@ -13,7 +13,12 @@
  *
  * screen_capture covers the toplevel list, the capture source managers and
  * the copy-capture manager, which together read the pixels of the screen and
- * of its windows.
+ * of its windows. The portal backend, xdg-desktop-portal-wlr, needs it, and
+ * the xdg-desktop-portal configuration routes screen cast to it, so programs
+ * using the portal need no setup. A tool that captures on its own, such as
+ * wayvnc, grim or wf-recorder, needs a .desktop file of its own with the
+ * privilege. Granting it to a command-line grabber lets anything that can
+ * run that command capture the screen.
  *
  * The program is the client's /proc/<pid>/exe, so this cannot tell apart
  * sandboxed clients, which all are the sandbox's binary. */

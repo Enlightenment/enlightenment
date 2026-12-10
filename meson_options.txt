@@ -70,6 +70,10 @@ option('xwayland-bin',
 	type: 'string',
 	value: '',
 	description: 'set the path to Xwayland: (default=)')
+option('portal-wlr-path',
+	type: 'string',
+	value: '',
+	description: 'set the path to xdg-desktop-portal-wlr, the screen cast backend: (default=)')
 option('wl-buffer',
 	type: 'boolean',
 	value: true,
