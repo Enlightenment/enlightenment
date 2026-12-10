@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="24">
+  <interface name="wl_test" version="25">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -777,6 +777,17 @@
         Closes the descriptor and ends the hold, if there is one.
       </description>
       <arg name="id" type="uint"/>
+    </request>
+
+    <request name="pointer_hide" since="25">
+      <description summary="stop drawing E's own pointer">
+        E no longer draws its pointer, as with show_cursor off in its
+        configuration: the pointer object is hidden, and so is the
+        animation it would play, which is a change of the canvas at every
+        frame of it. The hide is a change of the canvas as any other.
+        Tests that need the canvas to change only when they make it do
+        so use this.
+      </description>
     </request>
   </interface>
 </protocol>

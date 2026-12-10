@@ -1530,6 +1530,13 @@ _wl_test_cb_get_kept(struct wl_client *client EINA_UNUSED, struct wl_resource *r
 }
 
 static void
+_wl_test_cb_pointer_hide(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED)
+{
+   e_config->show_cursor = 0;
+   e_pointer_hide(e_comp->pointer);
+}
+
+static void
 _wl_test_cb_frame_drop(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t id)
 {
    Wl_Test_Frame_Listener *fl = _wl_test_frame_listener_find(resource, id);
@@ -1608,6 +1615,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_frame_keep,
    _wl_test_cb_get_kept,
    _wl_test_cb_frame_drop,
+   _wl_test_cb_pointer_hide,
 };
 
 static void
@@ -1654,7 +1662,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 24,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 25,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

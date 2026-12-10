@@ -1,6 +1,7 @@
 #define E_COMP_WL
 #include "e.h"
 #include "e_comp_wl_toplevel_list.h"
+#include "e_comp_wl_capture.h"
 
 #include <uuid.h>
 #include "session-recovery-server-protocol.h"
@@ -2270,6 +2271,7 @@ e_comp_wl_extensions_init(void)
    GLOBAL_CREATE_OR_RETURN(efl_input_ack_manager_v1, efl_input_ack_manager_v1_interface, 1);
    if (!e_comp_wl_text_input_init()) return EINA_FALSE;
    if (!e_comp_wl_toplevel_list_init()) return EINA_FALSE;
+   if (!e_comp_wl_capture_init()) return EINA_FALSE;
    e_comp_wl_privileges_init();
 
    ecore_event_handler_add(ECORE_WL2_EVENT_SYNC_DONE, _dmabuf_add, NULL);

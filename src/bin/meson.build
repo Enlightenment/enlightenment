@@ -426,6 +426,8 @@ if config_h.has('HAVE_WAYLAND') == true
     'e_comp_wl_extensions_tizen.c',
     'e_comp_wl_privileges.c',
     'e_comp_wl_toplevel_list.c',
+    'e_comp_wl_capture.c',
+    'e_comp_wl_capture_output.c',
     'e_comp_wl_shm.c',
     'e_comp_wl_text_input.c',
     wayland_proto_c,

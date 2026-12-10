@@ -2,6 +2,7 @@
  * screen_capture, and lists the toplevels the compositor maps: not their
  * subsurfaces or popups. A toplevel that is unmapped is closed, and is a
  * new one if it is mapped again. */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
 

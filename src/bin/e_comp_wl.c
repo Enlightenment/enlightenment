@@ -7,6 +7,7 @@
 
 #include "viewporter-server-protocol.h"
 #include "e_comp_wl_toplevel_list.h"
+#include "e_comp_wl_capture.h"
 
 #define COMPOSITOR_VERSION 4
 
@@ -4025,6 +4026,7 @@ e_comp_wl_shutdown(void)
      _e_comp_wl_output_free(output);
 
    e_comp_wl_toplevel_list_shutdown();
+   e_comp_wl_capture_shutdown();
 
    /* free handlers */
    E_FREE_LIST(handlers, ecore_event_handler_del);
@@ -4371,6 +4373,7 @@ e_comp_wl_output_remove(const char *id)
    e_comp_wl->outputs = eina_list_remove(e_comp_wl->outputs, output);
    EINA_LIST_FOREACH(e_comp->zones, l, zone)
      if (zone->output == output) zone->output = NULL;
+   e_comp_wl_capture_output_removed(output);
    wl_global_remove(output->global);
    ecore_timer_loop_add(5.0, _e_comp_wl_output_destroy_cb, output);
 }

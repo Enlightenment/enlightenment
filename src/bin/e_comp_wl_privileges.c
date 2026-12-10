@@ -11,8 +11,9 @@
  * compositor without the protocol, which every input method handles; a
  * protocol error would kill its connection instead.
  *
- * screen_capture covers the toplevel list, which tells which windows there
- * are.
+ * screen_capture covers the toplevel list, the output capture source manager
+ * and the copy-capture manager, which together read the pixels of the screen
+ * and tell which windows there are.
  *
  * The program is the client's /proc/<pid>/exe, so this cannot tell apart
  * sandboxed clients, which all are the sandbox's binary. */
@@ -21,6 +22,8 @@
 #include "input-method-unstable-v2-server-protocol.h"
 #include "virtual-keyboard-unstable-v1-server-protocol.h"
 #include "ext-foreign-toplevel-list-v1-server-protocol.h"
+#include "ext-image-capture-source-v1-server-protocol.h"
+#include "ext-image-copy-capture-v1-server-protocol.h"
 
 static const struct
 {
@@ -31,6 +34,8 @@ static const struct
    { &zwp_input_method_manager_v2_interface, "input_method" },
    { &zwp_virtual_keyboard_manager_v1_interface, "virtual_keyboard" },
    { &ext_foreign_toplevel_list_v1_interface, "screen_capture" },
+   { &ext_image_copy_capture_manager_v1_interface, "screen_capture" },
+   { &ext_output_image_capture_source_manager_v1_interface, "screen_capture" },
 };
 
 /* The program the Exec key starts, found in PATH as a shell would, or NULL */

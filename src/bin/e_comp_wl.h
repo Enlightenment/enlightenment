@@ -539,6 +539,7 @@ EINTERN void e_comp_wl_surface_coord_from_canvas(const E_Client *ec, int x, int 
 E_API E_Comp_Wl_Buffer *e_comp_wl_buffer_get(struct wl_resource *resource);
 EINTERN void e_comp_wl_shm_guard_add(struct wl_shm_pool *pool, E_Comp_Wl_Buffer *buffer);
 EINTERN void e_comp_wl_shm_guard_del(struct wl_shm_pool *pool);
+EINTERN void e_comp_wl_shm_guard_release(struct wl_shm_pool *pool, E_Comp_Wl_Buffer *buffer);
 EINTERN void e_comp_wl_shm_faults_post(void);
 
 E_API struct wl_signal e_comp_wl_surface_create_signal_get(void);

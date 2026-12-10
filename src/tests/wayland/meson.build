@@ -81,6 +81,7 @@ wl_protocol_tests = [
   ['xdg-defunct-surfaces', 'test_xdg_defunct.c'],
   ['client-list', 'test_client_list.c'],
   ['toplevel-list', 'test_toplevel_list.c'],
+  ['capture-output', 'test_capture_output.c'],
   ['client-action', 'test_client_action.c'],
   ['client-preview', 'test_client_preview.c'],
   ['client-preview-xdg-v5', 'test_client_preview.c',
@@ -289,6 +290,9 @@ nested_excluded = {
   # refuses at once, so what these two test is not reached.
   'virtual-output': 'output',
   'virtual-output-zones': 'output',
+  # An output of that backend is a window of the host, whose pixels E does
+  # not render itself: no frame of the canvas carries them yet.
+  'capture-output': 'output content comes with the snapshot source',
 }
 nested_names = []
 foreach t: wl_protocol_tests

@@ -1,0 +1,913 @@
+/* ext_image_copy_capture_v1: sessions and frames, for clients granted
+ * screen_capture (see e_comp_wl_privileges.c), over sources that say what a
+ * frame is (e_comp_wl_capture.h).
+ *
+ * A source outlives its resource for as long as a session made from it
+ * exists, since the protocol lets a client destroy the source right after
+ * making the session. A frame outlives its session the same way, and then
+ * only ever fails. A frame is pending from its capture request until a
+ * change of the source gives it something new to show; while one is, the
+ * source is wanted. */
+#define E_COMP_WL
+#include "e.h"
+#include "e_comp_wl_capture.h"
+#include "ext-image-capture-source-v1-server-protocol.h"
+#include "ext-image-copy-capture-v1-server-protocol.h"
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+
+/* The rectangles kept for a session or a frame before they are merged into
+ * their bounding box. */
+#define DAMAGE_MAX 16
+
+typedef struct _Session Session;
+typedef struct _Frame Frame;
+
+struct _E_Comp_Wl_Capture_Source
+{
+   const E_Comp_Wl_Capture_Source_Funcs *funcs;
+   void *impl;
+   uint32_t *formats;
+   unsigned int format_count;
+   Eina_List *sessions;
+   unsigned int refs;
+   Eina_Bool stopped;
+   Eina_Bool wanted;
+};
+
+struct _Session
+{
+   struct wl_resource *resource;
+   E_Comp_Wl_Capture_Source *source;
+   Frame *frame;
+   /* The size of the buffers it asks for, 0x0 until the source has one. */
+   int w, h;
+   /* What the source changed since the last frame this session sent, and
+    * when; or, with undelivered, all of it. */
+   Eina_List *damage;
+   double time;
+   Eina_Bool undelivered;
+};
+
+struct _Frame
+{
+   struct wl_resource *resource;
+   /* NULL once the session was destroyed. */
+   Session *session;
+   struct wl_resource *buffer;
+   struct wl_listener buffer_destroy;
+   /* The damage the client says its buffer has accumulated. */
+   Eina_List *damage;
+   Eina_Bool captured;
+   /* Captured, and waiting for the source to change. */
+   Eina_Bool pending;
+   /* The source was asked to draw what this frame shows, and the frame is
+    * sent from the report of the change that follows. */
+   Eina_Bool requested;
+};
+
+static struct wl_global *_global = NULL;
+static Eina_List *_sources = NULL;
+/* Frames are sent one at a time: what a source does to write one can make
+ * it, or another source, report a change, and the frames that change
+ * is for wait until this one is sent. */
+static unsigned int _delivering = 0;
+static Eina_List *_deferred = NULL;
+
+static void _e_comp_wl_capture_source_wanted_update(E_Comp_Wl_Capture_Source *source);
+
+static void
+_e_comp_wl_capture_damage_free(Eina_List **list)
+{
+   Eina_Rectangle *r;
+
+   EINA_LIST_FREE(*list, r)
+     free(r);
+}
+
+/* Appends a rectangle to a list; the list stays short by becoming its own
+ * bounding box when it grows. */
+static void
+_e_comp_wl_capture_damage_add(Eina_List **list, int x, int y, int w, int h)
+{
+   Eina_Rectangle *r;
+
+   r = E_NEW(Eina_Rectangle, 1);
+   if (!r) return;
+   EINA_RECTANGLE_SET(r, x, y, w, h);
+   *list = eina_list_append(*list, r);
+   if (eina_list_count(*list) > DAMAGE_MAX)
+     {
+        Eina_Rectangle box = *r;
+        Eina_List *l;
+
+        EINA_LIST_FOREACH(*list, l, r)
+          {
+             int x2 = box.x + box.w, y2 = box.y + box.h;
+
+             if (r->x < box.x) box.x = r->x;
+             if (r->y < box.y) box.y = r->y;
+             if ((r->x + r->w) > x2) x2 = r->x + r->w;
+             if ((r->y + r->h) > y2) y2 = r->y + r->h;
+             box.w = x2 - box.x;
+             box.h = y2 - box.y;
+          }
+        _e_comp_wl_capture_damage_free(list);
+        _e_comp_wl_capture_damage_add(list, box.x, box.y, box.w, box.h);
+     }
+}
+
+EINTERN void
+e_comp_wl_capture_rows_copy(void *pixels, int stride, const unsigned char *src, int src_stride,
+                            uint32_t alpha, int w, int h, const Eina_Rectangle *damage,
+                            unsigned int count)
+{
+   unsigned int i;
+
+   for (i = 0; i < count; i++)
+     {
+        int x = damage[i].x, y = damage[i].y;
+        int x2 = damage[i].x + damage[i].w, y2 = damage[i].y + damage[i].h;
+
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x2 > w) x2 = w;
+        if (y2 > h) y2 = h;
+        for (; y < y2; y++)
+          {
+             const uint32_t *from = (const uint32_t *)(src + ((size_t)y * src_stride)) + x;
+             uint32_t *to = (uint32_t *)((unsigned char *)pixels + ((size_t)y * stride)) + x;
+             int n = x2 - x, k;
+
+             for (k = 0; k < n; k++) to[k] = from[k] | alpha;
+          }
+     }
+}
+
+EINTERN Eina_Bool
+e_comp_wl_capture_dmabuf_rows_copy(const E_Comp_Wl_Capture_Plane *plane, int x, int y,
+                                   void *pixels, int stride, uint32_t alpha, int w, int h,
+                                   const Eina_Rectangle *damage, unsigned int count)
+{
+   struct dma_buf_sync sync = { 0 };
+   const unsigned char *map;
+   size_t size = plane->offset + ((size_t)plane->stride * plane->h);
+
+   map = mmap(NULL, size, PROT_READ, MAP_SHARED, plane->fd, 0);
+   if (map == MAP_FAILED) return EINA_FALSE;
+   sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
+   if (ioctl(plane->fd, DMA_BUF_IOCTL_SYNC, &sync))
+     {
+        ERR("cannot wait for the GPU to finish a frame");
+        munmap((void *)map, size);
+        return EINA_FALSE;
+     }
+   e_comp_wl_capture_rows_copy(pixels, stride,
+                               map + plane->offset + ((size_t)y * plane->stride) + ((size_t)x * 4),
+                               plane->stride, alpha, w, h, damage, count);
+   sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+   if (ioctl(plane->fd, DMA_BUF_IOCTL_SYNC, &sync))
+     ERR("cannot end the read of a frame");
+   munmap((void *)map, size);
+   return EINA_TRUE;
+}
+
+EINTERN void
+e_comp_wl_capture_source_ref(E_Comp_Wl_Capture_Source *source)
+{
+   source->refs++;
+}
+
+EINTERN void
+e_comp_wl_capture_source_unref(E_Comp_Wl_Capture_Source *source)
+{
+   if (--source->refs) return;
+   _sources = eina_list_remove(_sources, source);
+   _deferred = eina_list_remove(_deferred, source);
+   source->funcs->free(source->impl);
+   free(source->formats);
+   free(source);
+}
+
+static void
+_e_comp_wl_capture_session_constraints_send(Session *session)
+{
+   E_Comp_Wl_Capture_Source *source = session->source;
+   unsigned int i;
+
+   ext_image_copy_capture_session_v1_send_buffer_size(session->resource, session->w, session->h);
+   for (i = 0; i < source->format_count; i++)
+     ext_image_copy_capture_session_v1_send_shm_format(session->resource, source->formats[i]);
+   ext_image_copy_capture_session_v1_send_done(session->resource);
+}
+
+static void
+_e_comp_wl_capture_frame_fail(Frame *frame, uint32_t reason)
+{
+   frame->pending = EINA_FALSE;
+   ext_image_copy_capture_frame_v1_send_failed(frame->resource, reason);
+   if (frame->session) _e_comp_wl_capture_source_wanted_update(frame->session->source);
+}
+
+/* Whether a buffer is one the session accepts: of its size, and of a format
+ * and stride a source can write. */
+static Eina_Bool
+_e_comp_wl_capture_buffer_fits(const Session *session, struct wl_shm_buffer *shm)
+{
+   unsigned int i;
+
+   if ((!session->w) || (!session->h)) return EINA_FALSE;
+   if ((wl_shm_buffer_get_width(shm) != session->w) ||
+       (wl_shm_buffer_get_height(shm) != session->h) ||
+       (wl_shm_buffer_get_stride(shm) < (session->w * 4)))
+     return EINA_FALSE;
+   for (i = 0; i < session->source->format_count; i++)
+     if (wl_shm_buffer_get_format(shm) == session->source->formats[i]) return EINA_TRUE;
+   return EINA_FALSE;
+}
+
+/* What a session gave to the frame being written: the damage is detached
+ * from the session first, so that a change reported while the source writes
+ * is kept for the next frame, and a frame says what it wrote and no more. */
+typedef struct
+{
+   Eina_List *damage;
+   Eina_Bool undelivered;
+   double time;
+} Frame_Damage;
+
+static void
+_e_comp_wl_capture_frame_damage_give_back(Session *session, Frame_Damage *given)
+{
+   session->damage = eina_list_merge(given->damage, session->damage);
+   given->damage = NULL;
+   if (given->undelivered) session->undelivered = EINA_TRUE;
+   if (given->time > session->time) session->time = given->time;
+   if (eina_list_count(session->damage) > DAMAGE_MAX)
+     {
+        _e_comp_wl_capture_damage_free(&session->damage);
+        _e_comp_wl_capture_damage_add(&session->damage, 0, 0, session->w, session->h);
+     }
+}
+
+/* Writes what the source shows into the buffer of the frame and sends what
+ * a frame carries. The buffer fits the session: it was checked when the
+ * frame was captured, and when the session was told of a new size
+ * (e_comp_wl_capture_source_resized()), which fails the frames it does not
+ * fit. The pool of the client is read under the guard of
+ * e_comp_wl_shm.c, so that one that was truncated ends the client with an
+ * error instead of ending E with a SIGBUS. */
+static void
+_e_comp_wl_capture_frame_deliver(Frame *frame)
+{
+   Session *session = frame->session;
+   E_Comp_Wl_Capture_Source *source = session->source;
+   Eina_Rectangle rects[2 * DAMAGE_MAX + 2], *r;
+   E_Comp_Wl_Capture_Render result;
+   Frame_Damage given;
+   E_Comp_Wl_Buffer *buffer;
+   struct wl_shm_buffer *shm;
+   struct wl_shm_pool *pool;
+   unsigned int count = 0;
+   Eina_List *l;
+   double time;
+   uint64_t sec;
+
+   shm = frame->buffer ? wl_shm_buffer_get(frame->buffer) : NULL;
+   buffer = shm ? e_comp_wl_buffer_get(frame->buffer) : NULL;
+   pool = buffer ? wl_shm_buffer_ref_pool(shm) : NULL;
+   if (!pool)
+     {
+        _e_comp_wl_capture_frame_fail(frame,
+                                      EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+        return;
+     }
+
+   given.damage = session->damage;
+   given.undelivered = session->undelivered;
+   given.time = session->time;
+   session->damage = NULL;
+   session->undelivered = EINA_FALSE;
+   session->time = 0.0;
+
+   if (given.undelivered)
+     {
+        EINA_RECTANGLE_SET(&rects[count], 0, 0, session->w, session->h);
+        count++;
+     }
+   else
+     {
+        EINA_LIST_FOREACH(given.damage, l, r)
+          rects[count++] = *r;
+        EINA_LIST_FOREACH(frame->damage, l, r)
+          rects[count++] = *r;
+     }
+   e_comp_wl_shm_guard_add(pool, buffer);
+   result = source->funcs->render(source->impl, wl_shm_buffer_get_data(shm),
+                                  wl_shm_buffer_get_stride(shm), rects, count);
+   e_comp_wl_shm_guard_release(pool, buffer);
+   wl_shm_pool_unref(pool);
+
+   if (result == E_COMP_WL_CAPTURE_RENDER_LATER)
+     {
+        _e_comp_wl_capture_frame_damage_give_back(session, &given);
+        frame->pending = EINA_TRUE;
+        frame->requested = EINA_TRUE;
+        _e_comp_wl_capture_source_wanted_update(source);
+        return;
+     }
+   if (result == E_COMP_WL_CAPTURE_RENDER_FAILED)
+     {
+        _e_comp_wl_capture_damage_free(&given.damage);
+        session->undelivered = EINA_TRUE;
+        _e_comp_wl_capture_frame_fail(frame,
+                                      EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+        return;
+     }
+
+   frame->pending = EINA_FALSE;
+   ext_image_copy_capture_frame_v1_send_transform(frame->resource, WL_OUTPUT_TRANSFORM_NORMAL);
+   if (given.undelivered)
+     ext_image_copy_capture_frame_v1_send_damage(frame->resource, 0, 0, session->w, session->h);
+   else
+     EINA_LIST_FOREACH(given.damage, l, r)
+       ext_image_copy_capture_frame_v1_send_damage(frame->resource, r->x, r->y, r->w, r->h);
+   time = (given.time > 0.0) ? given.time : ecore_time_get();
+   sec = (uint64_t)time;
+   ext_image_copy_capture_frame_v1_send_presentation_time(frame->resource, sec >> 32,
+                                                          sec & 0xffffffff,
+                                                          (time - (double)sec) * 1000000000.0);
+   ext_image_copy_capture_frame_v1_send_ready(frame->resource);
+   _e_comp_wl_capture_damage_free(&given.damage);
+   _e_comp_wl_capture_source_wanted_update(source);
+}
+
+/* Sends the frames of source that wait and have something to show. */
+static void
+_e_comp_wl_capture_source_deliver_now(E_Comp_Wl_Capture_Source *source)
+{
+   Session *session;
+   Eina_List *l;
+
+   if (source->stopped) return;
+   EINA_LIST_FOREACH(source->sessions, l, session)
+     {
+        Frame *frame = session->frame;
+
+        if ((!frame) || (!frame->pending) || (!session->w)) continue;
+        if ((!session->undelivered) && (!session->damage)) continue;
+        _e_comp_wl_capture_frame_deliver(frame);
+     }
+}
+
+static void
+_e_comp_wl_capture_delivery_begin(void)
+{
+   _delivering++;
+}
+
+static void
+_e_comp_wl_capture_delivery_end(void)
+{
+   if (--_delivering) return;
+   while (_deferred)
+     {
+        E_Comp_Wl_Capture_Source *source = eina_list_data_get(_deferred);
+
+        _deferred = eina_list_remove_list(_deferred, _deferred);
+        _delivering++;
+        _e_comp_wl_capture_source_deliver_now(source);
+        _delivering--;
+     }
+}
+
+/* The frames of source that wait are sent now, or when the one being sent
+ * is. */
+static void
+_e_comp_wl_capture_source_deliver(E_Comp_Wl_Capture_Source *source)
+{
+   if (_delivering)
+     {
+        if (!eina_list_data_find(_deferred, source))
+          _deferred = eina_list_append(_deferred, source);
+        return;
+     }
+   _e_comp_wl_capture_delivery_begin();
+   _e_comp_wl_capture_source_deliver_now(source);
+   _e_comp_wl_capture_delivery_end();
+}
+
+static void
+_e_comp_wl_capture_source_wanted_update(E_Comp_Wl_Capture_Source *source)
+{
+   Session *session;
+   Eina_Bool wanted = EINA_FALSE;
+   Eina_List *l;
+
+   if (!source->stopped)
+     EINA_LIST_FOREACH(source->sessions, l, session)
+       if (session->frame && session->frame->pending) wanted = EINA_TRUE;
+   if (wanted == source->wanted) return;
+   source->wanted = wanted;
+   source->funcs->wanted_set(source->impl, wanted);
+}
+
+static void
+_e_comp_wl_capture_frame_cb_destroy(struct wl_client *client EINA_UNUSED,
+                                    struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static void
+_e_comp_wl_capture_frame_buffer_detach(Frame *frame)
+{
+   if (!frame->buffer) return;
+   wl_list_remove(&frame->buffer_destroy.link);
+   frame->buffer = NULL;
+}
+
+static void
+_e_comp_wl_capture_frame_buffer_destroy_cb(struct wl_listener *listener, void *data EINA_UNUSED)
+{
+   Frame *frame = wl_container_of(listener, frame, buffer_destroy);
+
+   frame->buffer = NULL;
+   wl_list_remove(&frame->buffer_destroy.link);
+}
+
+static void
+_e_comp_wl_capture_frame_cb_attach_buffer(struct wl_client *client EINA_UNUSED,
+                                          struct wl_resource *resource, struct wl_resource *buffer)
+{
+   Frame *frame = wl_resource_get_user_data(resource);
+
+   if (frame->captured)
+     {
+        wl_resource_post_error(resource, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED,
+                               "the frame was captured");
+        return;
+     }
+   _e_comp_wl_capture_frame_buffer_detach(frame);
+   frame->buffer = buffer;
+   frame->buffer_destroy.notify = _e_comp_wl_capture_frame_buffer_destroy_cb;
+   wl_resource_add_destroy_listener(buffer, &frame->buffer_destroy);
+}
+
+static void
+_e_comp_wl_capture_frame_cb_damage_buffer(struct wl_client *client EINA_UNUSED,
+                                          struct wl_resource *resource, int32_t x, int32_t y,
+                                          int32_t w, int32_t h)
+{
+   Frame *frame = wl_resource_get_user_data(resource);
+
+   if (frame->captured)
+     {
+        wl_resource_post_error(resource, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED,
+                               "the frame was captured");
+        return;
+     }
+   if ((x < 0) || (y < 0) || (w <= 0) || (h <= 0))
+     {
+        wl_resource_post_error(resource,
+                               EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_INVALID_BUFFER_DAMAGE,
+                               "damage %d,%d %dx%d", x, y, w, h);
+        return;
+     }
+   /* A buffer is not wider than INT32_MAX, so what goes past it is of no
+    * use, and the sums of _e_comp_wl_capture_damage_add() stay in 32 bits. The buffer may not
+    * be attached yet, and its size is only known at capture. */
+   if (w > (INT32_MAX - x)) w = INT32_MAX - x;
+   if (h > (INT32_MAX - y)) h = INT32_MAX - y;
+   if ((w <= 0) || (h <= 0)) return;
+   _e_comp_wl_capture_damage_add(&frame->damage, x, y, w, h);
+}
+
+/* The damage a client gives is whatever it holds of the buffer it attaches:
+ * what is outside the buffer is of no use, and is not an error. The sums
+ * are of 64 bits, for sizes that go up to INT32_MAX. */
+static void
+_e_comp_wl_capture_frame_damage_clip(Frame *frame, int w, int h)
+{
+   Eina_Rectangle *r;
+   Eina_List *l, *ll;
+
+   EINA_LIST_FOREACH_SAFE(frame->damage, l, ll, r)
+     {
+        int64_t x2 = (int64_t)r->x + r->w, y2 = (int64_t)r->y + r->h;
+
+        if (x2 > w) x2 = w;
+        if (y2 > h) y2 = h;
+        if ((r->x >= x2) || (r->y >= y2))
+          {
+             frame->damage = eina_list_remove_list(frame->damage, l);
+             free(r);
+             continue;
+          }
+        r->w = x2 - r->x;
+        r->h = y2 - r->y;
+     }
+}
+
+static void
+_e_comp_wl_capture_frame_cb_capture(struct wl_client *client EINA_UNUSED,
+                                    struct wl_resource *resource)
+{
+   Frame *frame = wl_resource_get_user_data(resource);
+   Session *session = frame->session;
+   struct wl_shm_buffer *shm = NULL;
+
+   if (frame->captured)
+     {
+        wl_resource_post_error(resource, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED,
+                               "the frame was captured");
+        return;
+     }
+   if (!frame->buffer)
+     {
+        wl_resource_post_error(resource, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_NO_BUFFER,
+                               "capture without a buffer");
+        return;
+     }
+   shm = wl_shm_buffer_get(frame->buffer);
+   if (shm)
+     _e_comp_wl_capture_frame_damage_clip(frame, wl_shm_buffer_get_width(shm),
+                                          wl_shm_buffer_get_height(shm));
+   frame->captured = EINA_TRUE;
+
+   if (!session)
+     {
+        _e_comp_wl_capture_frame_fail(frame,
+                                      EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+        return;
+     }
+   if (session->source->stopped)
+     {
+        _e_comp_wl_capture_frame_fail(frame,
+                                      EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+        return;
+     }
+   /* A source of no size yet has no constraints to hold a buffer to: the
+    * frame waits for them. */
+   if ((!shm) || (session->w && (!_e_comp_wl_capture_buffer_fits(session, shm))))
+     {
+        _e_comp_wl_capture_frame_fail(frame,
+                                      EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
+        return;
+     }
+
+   /* Wanting a frame is what makes a source that changed while none was
+    * wanted tell every one of its sessions where, and it sends this frame
+    * when it does: a session that holds damage from before must not be
+    * sent that alone. */
+   frame->pending = EINA_TRUE;
+   _e_comp_wl_capture_source_wanted_update(session->source);
+   if ((!frame->pending) || frame->requested) return;
+   if (session->w && (session->undelivered || session->damage))
+     {
+        _e_comp_wl_capture_delivery_begin();
+        _e_comp_wl_capture_frame_deliver(frame);
+        _e_comp_wl_capture_delivery_end();
+     }
+}
+
+static const struct ext_image_copy_capture_frame_v1_interface _frame_interface =
+{
+   _e_comp_wl_capture_frame_cb_destroy,
+   _e_comp_wl_capture_frame_cb_attach_buffer,
+   _e_comp_wl_capture_frame_cb_damage_buffer,
+   _e_comp_wl_capture_frame_cb_capture
+};
+
+static void
+_e_comp_wl_capture_frame_destroy_cb(struct wl_resource *resource)
+{
+   Frame *frame = wl_resource_get_user_data(resource);
+   Session *session = frame->session;
+
+   _e_comp_wl_capture_frame_buffer_detach(frame);
+   _e_comp_wl_capture_damage_free(&frame->damage);
+   if (session)
+     {
+        session->frame = NULL;
+        if (frame->pending) _e_comp_wl_capture_source_wanted_update(session->source);
+     }
+   free(frame);
+}
+
+static void
+_e_comp_wl_capture_session_cb_create_frame(struct wl_client *client, struct wl_resource *resource,
+                                           uint32_t id)
+{
+   Session *session = wl_resource_get_user_data(resource);
+   Frame *frame;
+
+   if (session->frame)
+     {
+        wl_resource_post_error(resource, EXT_IMAGE_COPY_CAPTURE_SESSION_V1_ERROR_DUPLICATE_FRAME,
+                               "create_frame before the last frame was destroyed");
+        return;
+     }
+   frame = E_NEW(Frame, 1);
+   if (!frame)
+     {
+        wl_client_post_no_memory(client);
+        return;
+     }
+   frame->resource = wl_resource_create(client, &ext_image_copy_capture_frame_v1_interface,
+                                        wl_resource_get_version(resource), id);
+   if (!frame->resource)
+     {
+        free(frame);
+        wl_client_post_no_memory(client);
+        return;
+     }
+   frame->session = session;
+   session->frame = frame;
+   wl_resource_set_implementation(frame->resource, &_frame_interface, frame,
+                                  _e_comp_wl_capture_frame_destroy_cb);
+}
+
+static void
+_e_comp_wl_capture_session_cb_destroy(struct wl_client *client EINA_UNUSED,
+                                      struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static const struct ext_image_copy_capture_session_v1_interface _session_interface =
+{
+   _e_comp_wl_capture_session_cb_create_frame,
+   _e_comp_wl_capture_session_cb_destroy
+};
+
+static void
+_e_comp_wl_capture_session_destroy_cb(struct wl_resource *resource)
+{
+   Session *session = wl_resource_get_user_data(resource);
+   E_Comp_Wl_Capture_Source *source = session->source;
+
+   if (session->frame)
+     {
+        Frame *frame = session->frame;
+
+        session->frame = NULL;
+        frame->session = NULL;
+        if (frame->pending)
+          _e_comp_wl_capture_frame_fail(frame,
+                                        EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+     }
+   source->sessions = eina_list_remove(source->sessions, session);
+   _e_comp_wl_capture_source_wanted_update(source);
+   e_comp_wl_capture_source_unref(source);
+   _e_comp_wl_capture_damage_free(&session->damage);
+   free(session);
+}
+
+EINTERN void
+e_comp_wl_capture_session_add(struct wl_client *client, uint32_t version, uint32_t id,
+                              E_Comp_Wl_Capture_Source *source)
+{
+   Session *session = E_NEW(Session, 1);
+
+   if (!session)
+     {
+        wl_client_post_no_memory(client);
+        return;
+     }
+   session->resource = wl_resource_create(client, &ext_image_copy_capture_session_v1_interface,
+                                          version, id);
+   if (!session->resource)
+     {
+        free(session);
+        wl_client_post_no_memory(client);
+        return;
+     }
+   wl_resource_set_implementation(session->resource, &_session_interface, session,
+                                  _e_comp_wl_capture_session_destroy_cb);
+   session->source = source;
+   source->refs++;
+   source->sessions = eina_list_append(source->sessions, session);
+   session->undelivered = EINA_TRUE;
+   if (source->stopped)
+     {
+        ext_image_copy_capture_session_v1_send_stopped(session->resource);
+        return;
+     }
+   source->funcs->size_get(source->impl, &session->w, &session->h);
+   if (session->w && session->h) _e_comp_wl_capture_session_constraints_send(session);
+}
+
+static void
+_e_comp_wl_capture_manager_cb_create_session(struct wl_client *client, struct wl_resource *resource,
+                                             uint32_t id, struct wl_resource *source_resource,
+                                             uint32_t options)
+{
+   if (options & ~EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS)
+     {
+        wl_resource_post_error(resource, EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_ERROR_INVALID_OPTION,
+                               "options %#x", options);
+        return;
+     }
+   e_comp_wl_capture_session_add(client, wl_resource_get_version(resource), id,
+                                 wl_resource_get_user_data(source_resource));
+}
+
+static void
+_e_comp_wl_capture_manager_cb_destroy(struct wl_client *client EINA_UNUSED,
+                                      struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static const struct ext_image_copy_capture_manager_v1_interface _manager_interface =
+{
+   _e_comp_wl_capture_manager_cb_create_session,
+   /* create_pointer_cursor_session: not implemented, libwayland fails the
+    * client that sends it with invalid_method. */
+   NULL,
+   _e_comp_wl_capture_manager_cb_destroy
+};
+
+static void
+_e_comp_wl_capture_manager_bind(struct wl_client *client, void *data EINA_UNUSED, uint32_t version,
+                                uint32_t id)
+{
+   struct wl_resource *resource;
+
+   resource = wl_resource_create(client, &ext_image_copy_capture_manager_v1_interface, version, id);
+   if (!resource)
+     {
+        wl_client_post_no_memory(client);
+        return;
+     }
+   wl_resource_set_implementation(resource, &_manager_interface, NULL, NULL);
+}
+
+static void
+_e_comp_wl_capture_source_cb_destroy(struct wl_client *client EINA_UNUSED,
+                                     struct wl_resource *resource)
+{
+   wl_resource_destroy(resource);
+}
+
+static const struct ext_image_capture_source_v1_interface _source_interface =
+{
+   _e_comp_wl_capture_source_cb_destroy
+};
+
+static void
+_e_comp_wl_capture_source_destroy_cb(struct wl_resource *resource)
+{
+   e_comp_wl_capture_source_unref(wl_resource_get_user_data(resource));
+}
+
+EINTERN E_Comp_Wl_Capture_Source *
+e_comp_wl_capture_source_new(const E_Comp_Wl_Capture_Source_Funcs *funcs, void *impl,
+                             const uint32_t *formats, unsigned int format_count)
+{
+   E_Comp_Wl_Capture_Source *source = E_NEW(E_Comp_Wl_Capture_Source, 1);
+
+   if (source) source->formats = malloc(format_count * sizeof(uint32_t));
+   if ((!source) || (!source->formats))
+     {
+        free(source);
+        funcs->free(impl);
+        return NULL;
+     }
+   source->funcs = funcs;
+   source->impl = impl;
+   memcpy(source->formats, formats, format_count * sizeof(uint32_t));
+   source->format_count = format_count;
+   source->refs = 1;
+   _sources = eina_list_append(_sources, source);
+   return source;
+}
+
+EINTERN E_Comp_Wl_Capture_Source *
+e_comp_wl_capture_source_add(struct wl_client *client, uint32_t id,
+                             const E_Comp_Wl_Capture_Source_Funcs *funcs, void *impl,
+                             const uint32_t *formats, unsigned int format_count)
+{
+   E_Comp_Wl_Capture_Source *source = e_comp_wl_capture_source_new(funcs, impl, formats,
+                                                                   format_count);
+   struct wl_resource *resource;
+
+   if (!source)
+     {
+        wl_client_post_no_memory(client);
+        return NULL;
+     }
+   resource = wl_resource_create(client, &ext_image_capture_source_v1_interface, 1, id);
+   if (!resource)
+     {
+        e_comp_wl_capture_source_unref(source);
+        wl_client_post_no_memory(client);
+        return NULL;
+     }
+   wl_resource_set_implementation(resource, &_source_interface, source,
+                                  _e_comp_wl_capture_source_destroy_cb);
+   return source;
+}
+
+EINTERN void
+e_comp_wl_capture_source_damage(E_Comp_Wl_Capture_Source *source, const Eina_Rectangle *rect,
+                                double time)
+{
+   Session *session;
+   Eina_List *l;
+
+   if (source->stopped) return;
+   EINA_LIST_FOREACH(source->sessions, l, session)
+     {
+        Eina_Rectangle clipped = { 0, 0, session->w, session->h };
+
+        if ((!session->w) || (!session->h)) continue;
+        if (rect)
+          {
+             if (!eina_rectangle_intersection(&clipped, rect)) continue;
+          }
+        _e_comp_wl_capture_damage_add(&session->damage, clipped.x, clipped.y, clipped.w, clipped.h);
+        session->time = time;
+     }
+   _e_comp_wl_capture_source_deliver(source);
+}
+
+EINTERN void
+e_comp_wl_capture_source_resized(E_Comp_Wl_Capture_Source *source)
+{
+   Session *session;
+   Eina_List *l;
+
+   if (source->stopped) return;
+   EINA_LIST_FOREACH(source->sessions, l, session)
+     {
+        Frame *frame = session->frame;
+        struct wl_shm_buffer *shm;
+
+        source->funcs->size_get(source->impl, &session->w, &session->h);
+        _e_comp_wl_capture_damage_free(&session->damage);
+        session->undelivered = EINA_TRUE;
+        if ((!session->w) || (!session->h)) continue;
+        _e_comp_wl_capture_session_constraints_send(session);
+        if ((!frame) || (!frame->pending)) continue;
+        shm = frame->buffer ? wl_shm_buffer_get(frame->buffer) : NULL;
+        if ((!shm) || (!_e_comp_wl_capture_buffer_fits(session, shm)))
+          _e_comp_wl_capture_frame_fail(frame,
+                                        EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
+     }
+   _e_comp_wl_capture_source_wanted_update(source);
+   _e_comp_wl_capture_source_deliver(source);
+}
+
+EINTERN void
+e_comp_wl_capture_source_stopped(E_Comp_Wl_Capture_Source *source)
+{
+   Session *session;
+   Eina_List *l;
+
+   if (source->stopped) return;
+   source->stopped = EINA_TRUE;
+   EINA_LIST_FOREACH(source->sessions, l, session)
+     {
+        if (session->frame && session->frame->pending)
+          _e_comp_wl_capture_frame_fail(session->frame,
+                                        EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+        ext_image_copy_capture_session_v1_send_stopped(session->resource);
+     }
+   _e_comp_wl_capture_source_wanted_update(source);
+}
+
+EINTERN Eina_Bool
+e_comp_wl_capture_init(void)
+{
+   _global = wl_global_create(e_comp_wl->wl.disp, &ext_image_copy_capture_manager_v1_interface, 1,
+                              NULL, _e_comp_wl_capture_manager_bind);
+   if (!_global)
+     {
+        ERR("Could not add ext_image_copy_capture_manager_v1 to wayland globals");
+        return EINA_FALSE;
+     }
+   if (!e_comp_wl_capture_output_init())
+     {
+        wl_global_destroy(_global);
+        _global = NULL;
+        return EINA_FALSE;
+     }
+   return EINA_TRUE;
+}
+
+EINTERN void
+e_comp_wl_capture_shutdown(void)
+{
+   E_Comp_Wl_Capture_Source *source;
+   Eina_List *l, *ll;
+
+   if (!_global) return;
+   e_comp_wl_capture_output_shutdown();
+   EINA_LIST_FOREACH_SAFE(_sources, l, ll, source)
+     e_comp_wl_capture_source_stopped(source);
+   wl_global_destroy(_global);
+   _global = NULL;
+}

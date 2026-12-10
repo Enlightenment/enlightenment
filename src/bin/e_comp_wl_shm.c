@@ -24,6 +24,8 @@
 typedef struct
 {
    uintptr_t start, end;
+   /* Who the range was added for: only compared, never dereferenced. */
+   const E_Comp_Wl_Buffer *key;
    struct wl_resource *buffer;
    struct wl_listener buffer_destroy;
    Eina_Bool faulted;
@@ -183,6 +185,7 @@ e_comp_wl_shm_guard_add(struct wl_shm_pool *pool, E_Comp_Wl_Buffer *buffer)
    range->start = (uintptr_t)wl_shm_buffer_get_data(shm);
    range->end = range->start +
      ((size_t)wl_shm_buffer_get_stride(shm) * (size_t)wl_shm_buffer_get_height(shm));
+   range->key = buffer;
    range->buffer = buffer->resource;
    range->buffer_destroy.notify = _e_comp_wl_shm_cb_buffer_destroy;
    wl_resource_add_destroy_listener(buffer->resource, &range->buffer_destroy);
@@ -225,6 +228,47 @@ e_comp_wl_shm_guard_del(struct wl_shm_pool *pool)
         wl_list_remove(&range->buffer_destroy.link);
         free(range);
      }
+   free(guard);
+}
+
+/* Ends one add of buffer's range, and only that range: the others of the
+ * pool stay for as long as their own references do. For a reference that is
+ * taken and dropped around one read, as a capture does with a buffer of
+ * its own, which would otherwise leave a range per read behind for as long
+ * as another buffer of the pool is held. */
+EINTERN void
+e_comp_wl_shm_guard_release(struct wl_shm_pool *pool, E_Comp_Wl_Buffer *buffer)
+{
+   E_Comp_Wl_Shm_Pool_Guard *guard;
+   E_Comp_Wl_Shm_Range *range = NULL, *r;
+   Eina_List *l;
+
+   if (!_shm_handler_installed) return;
+
+   eina_spinlock_take(&_shm_lock);
+   guard = _e_comp_wl_shm_pool_guard_find(pool);
+   if (guard)
+     {
+        EINA_LIST_REVERSE_FOREACH(guard->ranges, l, r)
+          if (r->key == buffer)
+            {
+               range = r;
+               break;
+            }
+     }
+   if (!range)
+     {
+        eina_spinlock_release(&_shm_lock);
+        return;
+     }
+   guard->ranges = eina_list_remove(guard->ranges, range);
+   if (!--guard->refs) _shm_pool_guards = eina_list_remove(_shm_pool_guards, guard);
+   else guard = NULL;
+   eina_spinlock_release(&_shm_lock);
+
+   _e_comp_wl_shm_fault_post(range);
+   wl_list_remove(&range->buffer_destroy.link);
+   free(range);
    free(guard);
 }
 
