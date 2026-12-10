@@ -2778,7 +2778,7 @@ _e_comp_wl_compositor_cb_bind(struct wl_client *client, void *data EINA_UNUSED, 
 static void
 _e_comp_wl_subsurface_destroy(struct wl_resource *resource)
 {
-   E_Client *ec;
+   E_Client *ec, *parent;
    E_Comp_Wl_Subsurf_Data *sdata;
 
    /* try to get the client from resource data */
@@ -2788,6 +2788,7 @@ _e_comp_wl_subsurface_destroy(struct wl_resource *resource)
 
    if (!(sdata = ec->comp_data->sub.data)) return;
 
+   parent = sdata->parent;
    if (sdata->parent)
      {
         /* remove this client from parents sub list */
@@ -2804,6 +2805,7 @@ _e_comp_wl_subsurface_destroy(struct wl_resource *resource)
    E_FREE(sdata);
 
    ec->comp_data->sub.data = NULL;
+   if (parent) e_comp_wl_capture_window_subsurfaces_changed(parent);
 }
 
 static Eina_Bool
@@ -3171,6 +3173,7 @@ _e_comp_wl_subsurface_create(E_Client *ec, E_Client *epc, uint32_t id, struct wl
         /* A new sub-surface is the top-most of its siblings. */
         evas_object_layer_set(ec->frame, evas_object_layer_get(epc->frame));
         _e_comp_wl_subsurface_stack_sync(epc);
+        e_comp_wl_capture_window_subsurfaces_changed(epc);
      }
 
    return EINA_TRUE;

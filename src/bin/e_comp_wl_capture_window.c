@@ -655,6 +655,19 @@ e_comp_wl_capture_window_closed(E_Client *ec)
      if (ws->ec == ec) _e_comp_wl_capture_window_stop(ws);
 }
 
+EINTERN void
+e_comp_wl_capture_window_subsurfaces_changed(E_Client *parent)
+{
+   E_Comp_Wl_Subsurf_Data *sdata;
+   Window_Source *ws;
+   Eina_List *l;
+
+   if (!_window_sources) return;
+   while ((sdata = parent->comp_data->sub.data) && sdata->parent) parent = sdata->parent;
+   EINA_LIST_FOREACH(_window_sources, l, ws)
+     if (ws->ec == parent) _e_comp_wl_capture_window_tree_changed(ws);
+}
+
 EINTERN Eina_Bool
 e_comp_wl_capture_window_init(void)
 {

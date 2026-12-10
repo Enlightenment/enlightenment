@@ -84,6 +84,7 @@ wl_protocol_tests = [
   ['capture-output', 'test_capture_output.c'],
   ['capture-output-resize', 'test_capture_output.c', {'E_TEST_CAPTURE_ONLY': 'resize'}],
   ['capture-window', 'test_capture_window.c'],
+  ['capture-window-tree', 'test_capture_window_tree.c'],
   ['client-action', 'test_client_action.c'],
   ['client-preview', 'test_client_preview.c'],
   ['client-preview-xdg-v5', 'test_client_preview.c',
@@ -263,6 +264,17 @@ if dep_gbm.found()
       timeout: 120,
     )
   endforeach
+  test('wl-capture-window-dmabuf',
+    run_gl,
+    args: [executable('test_wl_capture_window_dmabuf',
+      ['test_capture_window_dmabuf.c', tk_src, test_proto_src],
+      dependencies: [dependency('wayland-client'), dep_gbm],
+    )],
+    env: gl_env,
+    suite: 'gl',
+    is_parallel: false,
+    timeout: 120,
+  )
 endif
 
 # The same tests with the E under test nested in another E, on its wl_wl
@@ -299,6 +311,7 @@ nested_excluded = {
   # pixel black, and the next cannot be made: none is made, so every frame of
   # a window fails there, which capture-window-no-canvas checks.
   'capture-window': 'canvas',
+  'capture-window-tree': 'canvas',
 }
 nested_names = []
 foreach t: wl_protocol_tests

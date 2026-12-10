@@ -117,5 +117,8 @@ EINTERN void e_comp_wl_capture_window_shutdown(void);
 /* The toplevel list closed the handle of ec, which is about to unmap or go:
  * the sources of it are stopped. */
 EINTERN void e_comp_wl_capture_window_closed(E_Client *ec);
+/* A subsurface was made, or went, under parent, which is a toplevel or a
+ * subsurface itself: the sources of the toplevel that holds it follow. */
+EINTERN void e_comp_wl_capture_window_subsurfaces_changed(E_Client *parent);
 
 #endif
