@@ -1505,6 +1505,50 @@ e_comp_canvas_frame_pixels_get(const E_Comp_Canvas_Frame *frame, const void **pi
    return EINA_TRUE;
 }
 
+/* The frames are linear: what takes them out of E, a client of the
+ * compositor or a test, maps them and reads them row by row, which no other
+ * layout allows. Drawing in a layout of the GPU's choice would be faster,
+ * but nothing here imports the frames into a device that could use one. */
+E_API Ecore_Evas *
+e_comp_canvas_gl_offscreen_new(int w EINA_UNUSED, int h EINA_UNUSED)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   Eina_Iterator *it;
+   Ecore_Evas *ee = NULL;
+   Eina_List *nodes = NULL, *l;
+   const char *name, *node;
+
+   it = eina_file_ls("/dev/dri");
+   if (!it) return NULL;
+   EINA_ITERATOR_FOREACH(it, name)
+     {
+        if (strncmp(strrchr(name, '/') + 1, "renderD", 7))
+          eina_stringshare_del(name);
+        else
+          nodes = eina_list_sorted_insert(nodes, EINA_COMPARE_CB(strcmp), name);
+     }
+   eina_iterator_free(it);
+
+   EINA_LIST_FOREACH(nodes, l, node)
+     {
+        if (access(node, R_OK | W_OK)) continue;
+
+        ee = ecore_evas_gl_drm_offscreen_new(node, w, h, NULL, 0);
+        if (!ee)
+          {
+             WRN("%s cannot be drawn on with GL", node);
+             continue;
+          }
+        break;
+     }
+   EINA_LIST_FREE(nodes, node)
+     eina_stringshare_del(node);
+   return ee;
+#else
+   return NULL;
+#endif
+}
+
 E_API Eina_Bool
 e_comp_canvas_frame_dmabuf_get(const E_Comp_Canvas_Frame *frame, E_Comp_Canvas_Frame_Dmabuf *dmabuf)
 {

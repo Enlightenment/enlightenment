@@ -18,6 +18,11 @@ extern E_API int E_EVENT_COMPOSITOR_UPDATE;
 #define E_COMP_CANVAS_GL_OFFSCREEN "e_comp_canvas_gl_offscreen"
 
 E_API Eina_Bool e_comp_canvas_init(int w, int h);
+/* A canvas of w x h pixels that draws with GL on the first DRM render node
+ * that can, with no display (ecore_evas_gl_drm_offscreen_new(), linear
+ * frames). NULL when no node can, and when E is built against an EFL
+ * without it. The frame callbacks are the caller's to set. */
+E_API Ecore_Evas *e_comp_canvas_gl_offscreen_new(int w, int h);
 EINTERN void e_comp_canvas_clear(void);
 E_API void e_comp_canvas_resize(int w, int h);
 E_API void e_comp_all_freeze(void);
