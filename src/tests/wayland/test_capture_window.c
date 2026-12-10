@@ -16,7 +16,12 @@
 #define APP_ID "ck.window"
 #define COVER_ID "ck.window.cover"
 #define DECO_ID "ck.window.deco"
+#define PROBE_ID "ck.probe"
+#define PROBE_SIZE 50
+#define PROBE_SLACK 64
+#define UNCAPTURED_ID "ck.uncaptured"
 #define LATE_ID "ck.late"
+#define ABANDON_ID "ck.abandon"
 #define RACE_ID "ck.race"
 #define CLOSED_ID "ck.closed"
 #define W 200
@@ -46,7 +51,27 @@ typedef struct
    uint32_t *pixels;
    int w, h;
    int configured;
+   /* The wl_surface.frame callbacks that came. */
+   int callbacks;
 } Win;
+
+static void
+_win_frame_done(void *data, struct wl_callback *callback, uint32_t time CK_UNUSED)
+{
+   Win *win = data;
+
+   win->callbacks++;
+   wl_callback_destroy(callback);
+}
+
+static const struct wl_callback_listener _win_frame_listener = { _win_frame_done };
+
+/* Asks for a callback for the next commit. */
+static void
+_win_frame_request(Win *win)
+{
+   wl_callback_add_listener(wl_surface_frame(win->surface), &_win_frame_listener, win);
+}
 
 static void
 _win_surface_configure(void *data, struct xdg_surface *s, uint32_t serial)
@@ -182,6 +207,16 @@ _win_new(Win *win, Ck *ck, const char *app_id, int deco)
    tk_settle(ck->tk);
 }
 
+/* A window the kit made, to paint on as on one of ours. */
+static void
+_win_wrap(Win *win, Ck *ck, Tk_Toplevel *top)
+{
+   memset(win, 0, sizeof(*win));
+   win->tk = ck->tk;
+   win->ck = ck;
+   win->surface = tk_toplevel_surface(top);
+}
+
 static void
 _win_del(Win *win)
 {
@@ -199,6 +234,8 @@ typedef struct
    Tk *tk;
    struct wl_test *tester;
    unsigned int frames_seen;
+   /* The damage of the frames drawn since the last get_frames. */
+   int damage_x, damage_y, damage_w, damage_h;
 } Ctx;
 
 static Ctx ctx;
@@ -206,12 +243,16 @@ static Ctx ctx;
 static void
 _frames(void *data CK_UNUSED, struct wl_test *t CK_UNUSED,
         uint32_t id CK_UNUSED, uint32_t zone CK_UNUSED, uint32_t count,
-        int32_t x CK_UNUSED, int32_t y CK_UNUSED, int32_t w CK_UNUSED, int32_t h CK_UNUSED,
+        int32_t x, int32_t y, int32_t w, int32_t h,
         uint32_t pixels_ok CK_UNUSED, int32_t pixels_w CK_UNUSED,
         int32_t pixels_h CK_UNUSED, int32_t pixels_stride CK_UNUSED,
         uint32_t argb CK_UNUSED)
 {
    ctx.frames_seen = count;
+   ctx.damage_x = x;
+   ctx.damage_y = y;
+   ctx.damage_w = w;
+   ctx.damage_h = h;
 }
 
 static const struct wl_test_listener _tester_listener = { .frames = _frames };
@@ -367,6 +408,109 @@ _repaint_seen(Ck *ck, Ck_Session *s, Win *win, uint32_t color, const char *what)
    ck_frame_end(&f);
 }
 
+/* Waits for the callbacks of win to be more than count. */
+static void
+_callback_wait(Ck *ck, Win *win, int count, const char *what)
+{
+   double end = tk_now() + tk_wait_seconds();
+
+   while (win->callbacks <= count)
+     {
+        tk_sync(ck->tk);
+        if (tk_now() > end)
+          tk_fail(ck->tk, "%s: the frame callback did not come after %d seconds", what,
+                  tk_wait_seconds());
+     }
+}
+
+/* Makes E draw the probe, a window that is shown, and waits for it to have:
+ * E draws on its animator tick, so what it was going to draw for anything
+ * else by now is drawn with it, and its damage says what that was. */
+static void
+_probe_drawn(Ck *ck, Win *probe)
+{
+   int before = probe->callbacks;
+
+   _win_frame_request(probe);
+   wl_surface_damage_buffer(probe->surface, 0, 0, PROBE_SIZE, PROBE_SIZE);
+   wl_surface_commit(probe->surface);
+   _callback_wait(ck, probe, before, "probe");
+}
+
+/* A window that is not shown asks for a callback and paints, three times in
+ * a row, each time when the callback of the one before has come: a client
+ * that paces its drawing on them: a frame has the paint, and the callback
+ * comes. Then the window commits nothing while a frame waits: the frame does
+ * not come and E draws nothing, and the next commit has the frame and its
+ * callback. With quiet_canvas the main canvas is quiet, and the callback does
+ * not come before a frame is asked for, and E draws nothing for the idle
+ * window but what a probe window, which is shown, makes it draw. It is not
+ * for a window moved to another desktop, nor for one the screen shows: the
+ * effects of the move may still draw, and a capture render leaves the client
+ * on the list the next render of the main canvas sends the callbacks of. */
+static void
+_callback_hidden(Ck *ck, Ck_Session *s, Win *win, const char *what, int quiet_canvas)
+{
+   static const uint32_t colors[] = { CYAN, MAGENTA, YELLOW };
+   Ck_Frame f;
+   Tk_Toplevel *probe_top;
+   Win probe;
+   int i, before;
+
+   for (i = 0; i < 3; i++)
+     {
+        before = win->callbacks;
+        _win_frame_request(win);
+        _win_paint(win, colors[i], colors[i], W, H);
+        if (quiet_canvas)
+          {
+             tk_settle(ck->tk);
+             tk_settle(ck->tk);
+             if (win->callbacks != before)
+               tk_fail(ck->tk, "%s: round %d: the callback came with no frame asked for", what,
+                       i);
+          }
+        ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_ARGB8888);
+        _frame_expect(ck, &f, colors[i], colors[i], what);
+        ck_frame_end(&f);
+        _callback_wait(ck, win, before, what);
+     }
+   if (quiet_canvas)
+     {
+        probe_top = tk_toplevel_new(ck->tk, PROBE_ID, "probe", PROBE_SIZE, PROBE_SIZE);
+        _win_wrap(&probe, ck, probe_top);
+        tk_settle(ck->tk);
+        _probe_drawn(ck, &probe);
+        _frames_count();
+     }
+   _frame_idle(ck, s, &f);
+   tk_settle(ck->tk);
+   tk_settle(ck->tk);
+   if (f.ready || f.failed)
+     tk_fail(ck->tk, "%s: idle: the frame came (ready %d failed %d) for a window that committed "
+             "nothing", what, f.ready, f.failed);
+   if (quiet_canvas)
+     {
+        Tk_Client *c = tk_expect(ck->tk, PROBE_ID);
+
+        _probe_drawn(ck, &probe);
+        _frames_count();
+        if ((ctx.damage_x < (c->x - PROBE_SLACK)) || (ctx.damage_y < (c->y - PROBE_SLACK)) ||
+            ((ctx.damage_x + ctx.damage_w) > (c->x + c->w + PROBE_SLACK)) ||
+            ((ctx.damage_y + ctx.damage_h) > (c->y + c->h + PROBE_SLACK)))
+          tk_fail(ck->tk, "%s: idle: E drew %d,%d %dx%d for a window that committed nothing, "
+                  "and a probe at %d,%d %dx%d", what, ctx.damage_x, ctx.damage_y, ctx.damage_w,
+                  ctx.damage_h, c->x, c->y, c->w, c->h);
+        tk_toplevel_del(probe_top);
+     }
+   before = win->callbacks;
+   _win_frame_request(win);
+   _win_paint(win, LEFT, RIGHT, W, H);
+   _frame_expect(ck, &f, LEFT, RIGHT, what);
+   ck_frame_end(&f);
+   _callback_wait(ck, win, before, what);
+}
+
 static void
 _covered(Ck *ck, Ck_Session *s, Win *win)
 {
@@ -386,6 +530,7 @@ _covered(Ck *ck, Ck_Session *s, Win *win)
      tk_fail(ck->tk, "covered: the cover %dx%d+%d+%d does not cover the window %dx%d+%d+%d",
              over->w, over->h, over->x, over->y, window->w, window->h, window->x, window->y);
    _repaint_seen(ck, s, win, YELLOW, "covered");
+   _callback_hidden(ck, s, win, "callback-covered", 0);
    tk_toplevel_del(cover);
 }
 
@@ -398,8 +543,36 @@ _iconified(Ck *ck, Ck_Session *s, Win *win)
    tk_action(ck->tk, id, "window_iconic_toggle", NULL);
    tk_wait_states(ck->tk, APP_ID, mask, WL_TEST_CLIENT_STATE_ICONIFIED, "iconified");
    _repaint_seen(ck, s, win, CYAN, "iconified");
+   _callback_hidden(ck, s, win, "callback-hidden", 1);
    tk_action(ck->tk, id, "window_iconic_toggle", NULL);
    tk_wait_states(ck->tk, APP_ID, mask, WL_TEST_CLIENT_STATE_VISIBLE, "restored");
+}
+
+/* A window nobody captures, with no session and no source made for it, is
+ * not changed by any of this: while it is minimized it gets no callback, and
+ * it gets it when it is shown again. */
+static void
+_callback_none_without_capture(Ck *ck)
+{
+   unsigned int mask = WL_TEST_CLIENT_STATE_ICONIFIED | WL_TEST_CLIENT_STATE_VISIBLE;
+   Win other;
+   unsigned int id;
+
+   _win_new(&other, ck, UNCAPTURED_ID, 0);
+   id = tk_expect(ck->tk, UNCAPTURED_ID)->id;
+   tk_action(ck->tk, id, "window_iconic_toggle", NULL);
+   tk_wait_states(ck->tk, UNCAPTURED_ID, mask, WL_TEST_CLIENT_STATE_ICONIFIED, "none: iconified");
+   _win_frame_request(&other);
+   _win_paint(&other, YELLOW, YELLOW, W, H);
+   tk_settle(ck->tk);
+   tk_settle(ck->tk);
+   if (other.callbacks)
+     tk_fail(ck->tk, "callback-none-without-capture: a window nobody captures got %d callbacks "
+             "while minimized", other.callbacks);
+   tk_action(ck->tk, id, "window_iconic_toggle", NULL);
+   tk_wait_states(ck->tk, UNCAPTURED_ID, mask, WL_TEST_CLIENT_STATE_VISIBLE, "none: restored");
+   _callback_wait(ck, &other, 0, "callback-none-without-capture: restored");
+   _win_del(&other);
 }
 
 static void
@@ -410,6 +583,7 @@ _other_desk(Ck *ck, Ck_Session *s, Win *win)
    tk_action(ck->tk, id, "window_desk_move_to", "1 0");
    tk_wait_states(ck->tk, APP_ID, WL_TEST_CLIENT_STATE_VISIBLE, 0, "on another desktop");
    _repaint_seen(ck, s, win, MAGENTA, "other-desk");
+   _callback_hidden(ck, s, win, "callback-other-desk", 0);
    /* The window stays on the second desktop, which is now the one shown. */
    tk_action(ck->tk, id, "desk_flip_by", "1 0");
    tk_wait_states(ck->tk, APP_ID, WL_TEST_CLIENT_STATE_VISIBLE, WL_TEST_CLIENT_STATE_VISIBLE,
@@ -678,6 +852,59 @@ _bench(Ck *ck, Ck_Session *s, Win *win)
           (double)(_frames_count() - before) / BENCH_FRAMES);
 }
 
+/* A window that is minimized gets the callbacks of its frames from the
+ * capturer that asks for them, and from nobody once the capturer is gone. */
+static void
+_abandon_iconified(Ck *owner)
+{
+   unsigned int mask = WL_TEST_CLIENT_STATE_ICONIFIED | WL_TEST_CLIENT_STATE_VISIBLE;
+   Tk *tk;
+   Ck ck;
+   Ck_List list;
+   Ck_Session s;
+   Ck_Frame f, pending;
+   Win hidden;
+   unsigned int id;
+   int before;
+
+   _win_new(&hidden, owner, ABANDON_ID, 0);
+   id = tk_expect(owner->tk, ABANDON_ID)->id;
+   tk = tk_connect(PROG);
+   ck_init(&ck, tk);
+   ck_list_init(&list, tk);
+   ck_session_toplevel(&ck, &s, ck_list_wait(&list, ABANDON_ID)->handle, 0);
+   ck_frame_begin(&ck, &s, &f, WL_SHM_FORMAT_ARGB8888);
+   _frame_expect(&ck, &f, LEFT, RIGHT, "abandon: shown");
+   ck_frame_end(&f);
+   tk_action(owner->tk, id, "window_iconic_toggle", NULL);
+   tk_wait_states(owner->tk, ABANDON_ID, mask, WL_TEST_CLIENT_STATE_ICONIFIED,
+                  "abandon: iconified");
+   _frame_idle(&ck, &s, &f);
+   before = hidden.callbacks;
+   _win_frame_request(&hidden);
+   _win_paint(&hidden, CYAN, CYAN, W, H);
+   tk_sync(owner->tk);
+   _frame_expect(&ck, &f, CYAN, CYAN, "abandon: iconified");
+   ck_frame_end(&f);
+   _callback_wait(owner, &hidden, before, "abandon: the callback of a captured frame");
+   _frame_idle(&ck, &s, &pending);
+   tk_disconnect(tk);
+   tk_settle(owner->tk);
+
+   before = hidden.callbacks;
+   _win_frame_request(&hidden);
+   _win_paint(&hidden, MAGENTA, MAGENTA, W, H);
+   tk_settle(owner->tk);
+   tk_settle(owner->tk);
+   if (hidden.callbacks != before)
+     tk_fail(owner->tk, "abandon: a minimized window got %d callbacks after its capturer went",
+             hidden.callbacks - before);
+   tk_action(owner->tk, id, "window_iconic_toggle", NULL);
+   tk_wait_states(owner->tk, ABANDON_ID, mask, WL_TEST_CLIENT_STATE_VISIBLE, "abandon: restored");
+   _callback_wait(owner, &hidden, before, "abandon: restored");
+   _win_del(&hidden);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -714,12 +941,14 @@ main(int argc, char **argv)
    _idle_and_change(&ck, &s, &win);
    _covered(&ck, &s, &win);
    _iconified(&ck, &s, &win);
+   _callback_none_without_capture(&ck);
    _other_desk(&ck, &s, &win);
    _no_border(&ck, &list);
    _resize(&ck, &s, &win);
    _unmapped(&ck, &list);
    _commit_then_source(&ck, &list);
    _abandon(tk);
+   _abandon_iconified(&ck);
    _closed(&ck, &list);
    if (s.stopped) tk_fail(tk, "the session of the window was stopped by none of this");
 

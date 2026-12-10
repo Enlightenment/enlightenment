@@ -747,6 +747,48 @@ _buffer_gone(Env *env)
 }
 
 static void
+_callback_done(void *data, struct wl_callback *callback, uint32_t time __attribute__((unused)))
+{
+   int *count = data;
+
+   (*count)++;
+   wl_callback_destroy(callback);
+}
+
+static const struct wl_callback_listener _callback_listener = { _callback_done };
+
+/* A window that is minimized does not draw, and its client paces itself on
+ * the callbacks of every surface it has: the frame of the window delivers
+ * those of the parent and of the subsurface, which come before the frame is
+ * ready. */
+static void
+_callback_iconified(Env *env)
+{
+   Win win;
+   Sub sub;
+   int parent_done = 0, sub_done = 0;
+
+   _win_new(&win, env, "ck.tree.callback", RED);
+   _win_session(&win, "ck.tree.callback");
+   _sub_new(&sub, env, win.surface, 10, 10, 50, 50, GREEN);
+   wl_surface_commit(win.surface);
+   LOOK(&win, "callback: before", { 20, 20, GREEN });
+   tk_action(env->tk, tk_expect(env->tk, "ck.tree.callback")->id, "window_iconic_toggle", NULL);
+   tk_wait_states(env->tk, "ck.tree.callback", WL_TEST_CLIENT_STATE_ICONIFIED,
+                  WL_TEST_CLIENT_STATE_ICONIFIED, "callback: iconified");
+   wl_callback_add_listener(wl_surface_frame(sub.surface), &_callback_listener, &sub_done);
+   _paint(env, sub.surface, 50, 50, YELLOW, YELLOW);
+   wl_callback_add_listener(wl_surface_frame(win.surface), &_callback_listener, &parent_done);
+   _paint(env, win.surface, SIZE, SIZE, BLUE, BLUE);
+   LOOK(&win, "callback", { 20, 20, YELLOW }, { 100, 100, BLUE });
+   if ((parent_done != 1) || (sub_done != 1))
+     tk_fail(env->tk, "callback: the callbacks of the iconified window came %d times for the "
+             "toplevel and %d for the subsurface, wanted once each", parent_done, sub_done);
+   _sub_del(&sub);
+   _win_del(&win);
+}
+
+static void
 _popup_surface_configure(void *data, struct xdg_surface *s, uint32_t serial)
 {
    int *configured = data;
@@ -824,6 +866,7 @@ main(void)
    _gone(&env, 1);
    _buffer_gone(&env);
    _popup(&env);
+   _callback_iconified(&env);
    printf(PROG ": ok\n");
    tk_disconnect(env.tk);
    return 0;

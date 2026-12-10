@@ -505,6 +505,39 @@ _e_comp_wl_capture_window_stop(Window_Source *ws)
    if (ws->source) e_comp_wl_capture_source_stopped(ws->source);
 }
 
+/* Whether the main canvas shows the window: it can be asked to hide an
+ * object that stays visible until an effect is over, and a subsurface is
+ * hidden with its toplevel without being hidden itself. */
+static Eina_Bool
+_e_comp_wl_capture_window_shown(const Window_Source *ws)
+{
+   const E_Client *ec = ws->ec;
+
+   if (ec->iconic || (!evas_object_visible_get(ec->frame))) return EINA_FALSE;
+   return ec->sticky || (ec->desk == e_desk_current_get(ec->zone));
+}
+
+/* A client that paces its drawing on wl_surface.frame draws again when the
+ * callback of its last commit comes, and E sends it when the main canvas has
+ * rendered the surface: one that is not on it (minimized, on another
+ * desktop) is never rendered, and its client would stop. A frame delivered
+ * to a session sends the callbacks of the surfaces of the tree when the
+ * window is not shown, so the window goes on as fast as the sessions ask for
+ * frames: with no commit there is no frame to deliver and no callback to
+ * send. The main canvas may also send one between two frames, when a render
+ * of it finds the client left on the post update list by a capture render.
+ * The callbacks of a shown window are left to the canvas that serves them. */
+static void
+_e_comp_wl_capture_window_callbacks_send(Window_Source *ws)
+{
+   Surface_Node *node;
+   Eina_List *l;
+
+   if (_e_comp_wl_capture_window_shown(ws)) return;
+   EINA_LIST_FOREACH(ws->nodes, l, node)
+     e_pixmap_image_clear(node->ec->pixmap, EINA_TRUE);
+}
+
 static void
 _e_comp_wl_capture_window_size_get(void *impl, int *w, int *h)
 {
@@ -519,12 +552,15 @@ _e_comp_wl_capture_window_render(void *impl, void *pixels, int stride,
                                  const Eina_Rectangle *damage, unsigned int count)
 {
    Window_Source *ws = impl;
+   E_Comp_Wl_Capture_Render render;
 
    if (!ws->canvas) return E_COMP_WL_CAPTURE_RENDER_FAILED;
    /* A commit that the update job has not seen yet: the pixmap does not
     * hold its buffer, and the "dirty" that follows tells of it. */
    if (_e_comp_wl_capture_window_update_pending(ws)) return E_COMP_WL_CAPTURE_RENDER_LATER;
-   return e_comp_wl_capture_canvas_render(ws->canvas, pixels, stride, damage, count);
+   render = e_comp_wl_capture_canvas_render(ws->canvas, pixels, stride, damage, count);
+   if (render == E_COMP_WL_CAPTURE_RENDER_DONE) _e_comp_wl_capture_window_callbacks_send(ws);
+   return render;
 }
 
 static void
