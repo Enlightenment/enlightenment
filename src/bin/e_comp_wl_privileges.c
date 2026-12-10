@@ -11,9 +11,9 @@
  * compositor without the protocol, which every input method handles; a
  * protocol error would kill its connection instead.
  *
- * screen_capture covers the toplevel list, the output capture source manager
- * and the copy-capture manager, which together read the pixels of the screen
- * and tell which windows there are.
+ * screen_capture covers the toplevel list, the capture source managers and
+ * the copy-capture manager, which together read the pixels of the screen and
+ * of its windows.
  *
  * The program is the client's /proc/<pid>/exe, so this cannot tell apart
  * sandboxed clients, which all are the sandbox's binary. */
@@ -36,6 +36,7 @@ static const struct
    { &ext_foreign_toplevel_list_v1_interface, "screen_capture" },
    { &ext_image_copy_capture_manager_v1_interface, "screen_capture" },
    { &ext_output_image_capture_source_manager_v1_interface, "screen_capture" },
+   { &ext_foreign_toplevel_image_capture_source_manager_v1_interface, "screen_capture" },
 };
 
 /* The program the Exec key starts, found in PATH as a shell would, or NULL */

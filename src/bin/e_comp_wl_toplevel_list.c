@@ -12,6 +12,7 @@
 #define E_COMP_WL
 #include "e.h"
 #include "e_comp_wl_toplevel_list.h"
+#include "e_comp_wl_capture.h"
 #include "ext-foreign-toplevel-list-v1-server-protocol.h"
 
 typedef struct
@@ -118,6 +119,7 @@ _e_comp_wl_toplevel_list_close(Toplevel *top)
 {
    struct wl_resource *handle;
 
+   e_comp_wl_capture_window_closed(top->ec);
    eina_hash_del_by_key(_toplevels, &top->ec);
    EINA_LIST_FREE(top->handles, handle)
      {

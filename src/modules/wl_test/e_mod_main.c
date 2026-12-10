@@ -1565,6 +1565,13 @@ _wl_test_cb_get_sys_actions(struct wl_client *client EINA_UNUSED, struct wl_reso
    e_sys_probe(_wl_test_cb_sys_possible, query);
 }
 
+static void
+_wl_test_cb_desk_count_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED,
+                           int32_t x, int32_t y)
+{
+   e_zone_desk_count_set(e_zone_current_get(), x, y);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1616,6 +1623,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_kept,
    _wl_test_cb_frame_drop,
    _wl_test_cb_pointer_hide,
+   _wl_test_cb_desk_count_set,
 };
 
 static void
@@ -1662,7 +1670,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 25,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 26,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

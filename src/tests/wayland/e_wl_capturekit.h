@@ -268,6 +268,25 @@ ck_session_output(Ck *ck, Ck_Session *s, struct wl_output *output, uint32_t opti
    ck_session_wait(ck, s, 1);
 }
 
+/* Makes the source and the session of a toplevel the list announced, and
+ * waits for the first done, or for the session to be stopped. The source is
+ * destroyed at once. */
+static inline void
+ck_session_toplevel(Ck *ck, Ck_Session *s, struct ext_foreign_toplevel_handle_v1 *handle,
+                    uint32_t options)
+{
+   struct ext_image_capture_source_v1 *source;
+
+   if (!ck->toplevels) tk_fail(ck->tk, "no ext_foreign_toplevel_image_capture_source_manager_v1");
+   memset(s, 0, sizeof(*s));
+   source = ext_foreign_toplevel_image_capture_source_manager_v1_create_source(ck->toplevels,
+                                                                              handle);
+   s->session = ext_image_copy_capture_manager_v1_create_session(ck->manager, source, options);
+   ext_image_capture_source_v1_destroy(source);
+   ext_image_copy_capture_session_v1_add_listener(s->session, &_ck_session_listener, s);
+   ck_session_wait(ck, s, 1);
+}
+
 /* A second session on the source of the first, as a client that asks twice
  * for the same output does with one source. */
 static inline void

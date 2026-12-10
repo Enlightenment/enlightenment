@@ -111,4 +111,11 @@ EINTERN void e_comp_wl_capture_output_shutdown(void);
 /* output was taken out of the outputs of E: the sources of it are stopped. */
 EINTERN void e_comp_wl_capture_output_removed(E_Comp_Wl_Output *output);
 
+/* The factory of the sources that are a toplevel. */
+EINTERN Eina_Bool e_comp_wl_capture_window_init(void);
+EINTERN void e_comp_wl_capture_window_shutdown(void);
+/* The toplevel list closed the handle of ec, which is about to unmap or go:
+ * the sources of it are stopped. */
+EINTERN void e_comp_wl_capture_window_closed(E_Client *ec);
+
 #endif

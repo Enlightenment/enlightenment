@@ -895,6 +895,13 @@ e_comp_wl_capture_init(void)
         _global = NULL;
         return EINA_FALSE;
      }
+   if (!e_comp_wl_capture_window_init())
+     {
+        e_comp_wl_capture_output_shutdown();
+        wl_global_destroy(_global);
+        _global = NULL;
+        return EINA_FALSE;
+     }
    return EINA_TRUE;
 }
 
@@ -905,6 +912,7 @@ e_comp_wl_capture_shutdown(void)
    Eina_List *l, *ll;
 
    if (!_global) return;
+   e_comp_wl_capture_window_shutdown();
    e_comp_wl_capture_output_shutdown();
    EINA_LIST_FOREACH_SAFE(_sources, l, ll, source)
      e_comp_wl_capture_source_stopped(source);

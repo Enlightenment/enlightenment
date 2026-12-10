@@ -83,6 +83,7 @@ wl_protocol_tests = [
   ['toplevel-list', 'test_toplevel_list.c'],
   ['capture-output', 'test_capture_output.c'],
   ['capture-output-resize', 'test_capture_output.c', {'E_TEST_CAPTURE_ONLY': 'resize'}],
+  ['capture-window', 'test_capture_window.c'],
   ['client-action', 'test_client_action.c'],
   ['client-preview', 'test_client_preview.c'],
   ['client-preview-xdg-v5', 'test_client_preview.c',
@@ -293,6 +294,11 @@ nested_excluded = {
   'virtual-output-zones': 'output',
   # Resizes the output of the test, which is the host's.
   'capture-output-resize': 'output',
+  # The canvas a capture draws a window on is a GL offscreen one beside the
+  # main canvas. On the wl_wl backend the first one draws nothing, every
+  # pixel black, and the next cannot be made: none is made, so every frame of
+  # a window fails there, which capture-window-no-canvas checks.
+  'capture-window': 'canvas',
 }
 nested_names = []
 foreach t: wl_protocol_tests
@@ -311,7 +317,8 @@ nested_env_base = {'E_TEST_COMPOSITOR': e_test_compositor,
 # cannot read the pixels of a frame.
 # [name, the test whose program it is, or its source, its arguments]
 nested_only = [['frame-damage', 'test_frame_damage.c', []],
-               ['host-pointer', 'pointer-away', ['host']]]
+               ['host-pointer', 'pointer-away', ['host']],
+               ['capture-window-no-canvas', 'test_capture_window.c', ['no-canvas']]]
 run_wl_nested = find_program('run-wl-nested.sh')
 foreach t: nested_only
   if wl_test_exes.has_key(t[1])

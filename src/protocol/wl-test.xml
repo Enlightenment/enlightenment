@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="25">
+  <interface name="wl_test" version="26">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -788,6 +788,16 @@
         Tests that need the canvas to change only when they make it do
         so use this.
       </description>
+    </request>
+
+    <request name="desk_count_set" since="26">
+      <description summary="give the current zone this many desktops">
+        The configuration of the tests has one desktop, so that a window
+        cannot be on a desktop that is not shown. This makes the current
+        zone x by y of them.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
     </request>
   </interface>
 </protocol>
