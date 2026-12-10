@@ -80,6 +80,7 @@ wl_protocol_tests = [
    {'E_TEST_PROFILE': 'wltest-gesture'}],
   ['xdg-defunct-surfaces', 'test_xdg_defunct.c'],
   ['client-list', 'test_client_list.c'],
+  ['toplevel-list', 'test_toplevel_list.c'],
   ['client-action', 'test_client_action.c'],
   ['client-preview', 'test_client_preview.c'],
   ['client-preview-xdg-v5', 'test_client_preview.c',

@@ -6,6 +6,7 @@
 #include <inttypes.h>
 
 #include "viewporter-server-protocol.h"
+#include "e_comp_wl_toplevel_list.h"
 
 #define COMPOSITOR_VERSION 4
 
@@ -2035,6 +2036,7 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
                                                          _e_comp_wl_surface_ancestor_unmapped(ec));
           }
      }
+   e_comp_wl_toplevel_list_client_update(ec);
 
    if (state->new_attach)
      {
@@ -4021,6 +4023,8 @@ e_comp_wl_shutdown(void)
 
    EINA_LIST_FREE(e_comp_wl->outputs, output)
      _e_comp_wl_output_free(output);
+
+   e_comp_wl_toplevel_list_shutdown();
 
    /* free handlers */
    E_FREE_LIST(handlers, ecore_event_handler_del);
