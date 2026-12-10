@@ -85,6 +85,7 @@ wl_protocol_tests = [
   ['capture-output-resize', 'test_capture_output.c', {'E_TEST_CAPTURE_ONLY': 'resize'}],
   ['capture-window', 'test_capture_window.c'],
   ['capture-window-tree', 'test_capture_window_tree.c'],
+  ['capture-cursor', 'test_capture_cursor.c'],
   ['client-action', 'test_client_action.c'],
   ['client-preview', 'test_client_preview.c'],
   ['client-preview-xdg-v5', 'test_client_preview.c',

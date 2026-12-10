@@ -490,10 +490,21 @@ _e_comp_wl_capture_output_source_free(void *impl)
    free(os);
 }
 
+static Eina_Bool
+_e_comp_wl_capture_output_source_area_get(void *impl, Eina_Rectangle *area)
+{
+   Output_Source *os = impl;
+
+   if (!os->zone) return EINA_FALSE;
+   EINA_RECTANGLE_SET(area, os->zone->x, os->zone->y, os->w, os->h);
+   return EINA_TRUE;
+}
+
 static const E_Comp_Wl_Capture_Source_Funcs _output_source_funcs =
 {
    _e_comp_wl_capture_output_source_size_get,
    _e_comp_wl_capture_output_source_render,
+   _e_comp_wl_capture_output_source_area_get,
    _e_comp_wl_capture_output_source_wanted_set,
    _e_comp_wl_capture_output_source_free
 };
@@ -585,12 +596,17 @@ _e_comp_wl_capture_output_zone_resized_cb(void *data EINA_UNUSED, int type EINA_
           {
              _e_comp_wl_capture_output_snapshot_geometry_set(os);
              if (!os->wanted) _e_comp_wl_capture_output_changed_add(os, NULL);
+             if (os->source) e_comp_wl_capture_source_area_changed(os->source);
              continue;
           }
         os->w = ev->zone->w;
         os->h = ev->zone->h;
         _e_comp_wl_capture_output_snapshot_geometry_set(os);
-        if (os->source) e_comp_wl_capture_source_resized(os->source);
+        if (os->source)
+          {
+             e_comp_wl_capture_source_resized(os->source);
+             e_comp_wl_capture_source_area_changed(os->source);
+          }
      }
    return ECORE_CALLBACK_PASS_ON;
 }

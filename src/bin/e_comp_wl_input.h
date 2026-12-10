@@ -19,6 +19,10 @@ EINTERN Eina_Bool e_comp_wl_input_keyboard_check(struct wl_resource *res);
 EINTERN Eina_Bool e_comp_wl_input_touch_check(struct wl_resource *res);
 
 EINTERN void e_comp_wl_input_pointer_cursor_update(E_Comp_Wl_Pointer *ptr);
+/* Whether a client's cursor is what the seat shows, in place of E's own
+ * pointer. *ec is its surface, NULL when the client hides the cursor, and
+ * *x, *y the hotspot in canvas pixels of that surface. */
+EINTERN Eina_Bool e_comp_wl_input_pointer_cursor_get(E_Client **ec, int *x, int *y);
 
 EINTERN Eina_Bool e_comp_wl_input_keyboard_modifiers_serialize(void);
 EINTERN void e_comp_wl_input_keyboard_modifiers_update(void);

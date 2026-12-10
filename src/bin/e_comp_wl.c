@@ -395,6 +395,7 @@ _e_comp_wl_pointer_leave_send(E_Client *ec)
         wl_pointer_send_leave(res, serial, ec->comp_data->surface);
         e_comp_wl_pointer_frame_send(res);
      }
+   e_comp_wl_capture_cursor_changed();
 }
 
 static void
@@ -1490,6 +1491,7 @@ _e_comp_wl_cb_mouse_move(void *d EINA_UNUSED, int t EINA_UNUSED, Ecore_Event_Mou
 
    e_comp_wl->ptr.x = ev->x;
    e_comp_wl->ptr.y = ev->y;
+   e_comp_wl_capture_cursor_moved(ev->x, ev->y);
    e_comp_canvas_notidle();
    if (e_comp_wl->selection.target &&
        (!e_client_has_xwindow(e_comp_wl->selection.target)) &&
@@ -1828,6 +1830,7 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
    Eina_Bool first = EINA_FALSE, resize;
    Eina_Rectangle *dmg;
    int x = 0, y = 0, w, h, prev_w, prev_h;
+   Eina_Bool content = state->new_attach || state->damages || state->buffer_damages;
 
    first = !e_pixmap_usable_get(ec->pixmap);
 #ifndef HAVE_WAYLAND_ONLY
@@ -2233,6 +2236,7 @@ _e_comp_wl_surface_state_commit(E_Client *ec, E_Comp_Wl_Surface_State *state)
      }
 
    _e_comp_wl_surface_outputs_update(ec);
+   if (ec->comp_data->cursor && content) e_comp_wl_capture_cursor_committed(ec);
 }
 
 static void

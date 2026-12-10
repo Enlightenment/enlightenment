@@ -495,5 +495,140 @@ ck_pixel(const Ck_Frame *f, int x, int y)
    return f->pixels[(y * (f->stride / 4)) + x];
 }
 
+/* A cursor session as the compositor told of it. */
+typedef struct
+{
+   Tk *tk;
+   struct ext_image_copy_capture_cursor_session_v1 *session;
+   int inside;
+   /* How many of each came, and the last position and hotspot. */
+   int enters, leaves, positions, hotspots;
+   int x, y, hot_x, hot_y;
+} Ck_Cursor;
+
+static void
+_ck_cursor_enter(void *data, struct ext_image_copy_capture_cursor_session_v1 *session CK_UNUSED)
+{
+   Ck_Cursor *c = data;
+
+   if (c->inside) tk_fail(c->tk, "cursor: enter, and the cursor is in already");
+   c->inside = 1;
+   c->enters++;
+}
+
+static void
+_ck_cursor_leave(void *data, struct ext_image_copy_capture_cursor_session_v1 *session CK_UNUSED)
+{
+   Ck_Cursor *c = data;
+
+   if (!c->inside) tk_fail(c->tk, "cursor: leave, and the cursor is out already");
+   c->inside = 0;
+   c->leaves++;
+}
+
+static void
+_ck_cursor_position(void *data, struct ext_image_copy_capture_cursor_session_v1 *session CK_UNUSED,
+                    int32_t x, int32_t y)
+{
+   Ck_Cursor *c = data;
+
+   if (!c->inside) tk_fail(c->tk, "cursor: position %d,%d while out", x, y);
+   c->x = x;
+   c->y = y;
+   c->positions++;
+}
+
+static void
+_ck_cursor_hotspot(void *data, struct ext_image_copy_capture_cursor_session_v1 *session CK_UNUSED,
+                   int32_t x, int32_t y)
+{
+   Ck_Cursor *c = data;
+
+   if (!c->inside) tk_fail(c->tk, "cursor: hotspot %d,%d while out", x, y);
+   c->hot_x = x;
+   c->hot_y = y;
+   c->hotspots++;
+}
+
+static const struct ext_image_copy_capture_cursor_session_v1_listener _ck_cursor_listener =
+{
+   .enter = _ck_cursor_enter,
+   .leave = _ck_cursor_leave,
+   .position = _ck_cursor_position,
+   .hotspot = _ck_cursor_hotspot
+};
+
+/* The cursor session of the pointer over an output. */
+static inline void
+ck_cursor_output(Ck *ck, Ck_Cursor *c, struct wl_output *output, struct wl_pointer *pointer)
+{
+   struct ext_image_capture_source_v1 *source;
+
+   memset(c, 0, sizeof(*c));
+   c->tk = ck->tk;
+   source = ext_output_image_capture_source_manager_v1_create_source(ck->outputs, output);
+   c->session = ext_image_copy_capture_manager_v1_create_pointer_cursor_session(ck->manager,
+                                                                              source, pointer);
+   ext_image_capture_source_v1_destroy(source);
+   ext_image_copy_capture_cursor_session_v1_add_listener(c->session, &_ck_cursor_listener, c);
+}
+
+/* The same over a toplevel the list announced. */
+static inline void
+ck_cursor_toplevel(Ck *ck, Ck_Cursor *c, struct ext_foreign_toplevel_handle_v1 *handle,
+                   struct wl_pointer *pointer)
+{
+   struct ext_image_capture_source_v1 *source;
+
+   if (!ck->toplevels) tk_fail(ck->tk, "no ext_foreign_toplevel_image_capture_source_manager_v1");
+   memset(c, 0, sizeof(*c));
+   c->tk = ck->tk;
+   source = ext_foreign_toplevel_image_capture_source_manager_v1_create_source(ck->toplevels,
+                                                                              handle);
+   c->session = ext_image_copy_capture_manager_v1_create_pointer_cursor_session(ck->manager,
+                                                                              source, pointer);
+   ext_image_capture_source_v1_destroy(source);
+   ext_image_copy_capture_cursor_session_v1_add_listener(c->session, &_ck_cursor_listener, c);
+}
+
+/* The session of the images of the cursor. Does not wait for its first
+ * done: a cursor that has no image never has one. */
+static inline void
+ck_cursor_session(Ck_Cursor *c, Ck_Session *s)
+{
+   memset(s, 0, sizeof(*s));
+   s->session = ext_image_copy_capture_cursor_session_v1_get_capture_session(c->session);
+   ext_image_copy_capture_session_v1_add_listener(s->session, &_ck_session_listener, s);
+}
+
+/* Until *counter is at least atleast. */
+static inline void
+ck_cursor_wait(Ck *ck, const int *counter, int atleast, const char *what)
+{
+   double end = tk_now() + tk_wait_seconds();
+
+   while (*counter < atleast)
+     {
+        tk_sync(ck->tk);
+        if (tk_now() > end)
+          tk_fail(ck->tk, "cursor: %s not seen after %d seconds, it is at %d of %d", what,
+                  tk_wait_seconds(), *counter, atleast);
+     }
+}
+
+/* Until the hotspot is x,y. */
+static inline void
+ck_cursor_hotspot_wait(Ck *ck, const Ck_Cursor *c, int x, int y)
+{
+   double end = tk_now() + tk_wait_seconds();
+
+   while ((c->hot_x != x) || (c->hot_y != y))
+     {
+        tk_sync(ck->tk);
+        if (tk_now() > end)
+          tk_fail(ck->tk, "cursor: hotspot %d,%d after %d seconds, wanted %d,%d", c->hot_x,
+                  c->hot_y, tk_wait_seconds(), x, y);
+     }
+}
 
 #endif

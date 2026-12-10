@@ -430,6 +430,7 @@ if config_h.has('HAVE_WAYLAND') == true
     'e_comp_wl_capture_output.c',
     'e_comp_wl_capture_window.c',
     'e_comp_wl_capture_canvas.c',
+    'e_comp_wl_capture_cursor.c',
     'e_comp_wl_shm.c',
     'e_comp_wl_text_input.c',
     wayland_proto_c,

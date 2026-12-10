@@ -80,8 +80,10 @@ struct _Window_Source
 
 static struct wl_global *_global = NULL;
 static E_Client_Hook *_hook_del = NULL;
+static Eina_List *_handlers = NULL;
 static Eina_List *_window_sources = NULL;
 
+static void _e_comp_wl_capture_window_area_watch(Window_Source *ws, Eina_Bool watch);
 static void _e_comp_wl_capture_window_damage_add(Window_Source *ws, int x, int y, int w, int h);
 static void _e_comp_wl_capture_window_cb_damage(void *data, Evas_Object *obj, void *event);
 static void _e_comp_wl_capture_window_cb_dirty(void *data, Evas_Object *obj, void *event);
@@ -435,6 +437,7 @@ _e_comp_wl_capture_window_cb_dirty(void *data, Evas_Object *obj EINA_UNUSED,
      {
         ws->w = w;
         ws->h = h;
+        e_comp_wl_capture_source_area_changed(ws->source);
         if (ws->canvas)
           {
              e_comp_wl_capture_canvas_resize(ws->canvas, w, h);
@@ -500,9 +503,41 @@ _e_comp_wl_capture_window_stop(Window_Source *ws)
    E_FREE_FUNC(ws->job, ecore_job_del);
    EINA_LIST_FREE(ws->nodes, node)
      _e_comp_wl_capture_window_node_del(node);
+   if (ws->ec) _e_comp_wl_capture_window_area_watch(ws, EINA_FALSE);
    ws->ec = NULL;
    E_FREE_FUNC(ws->canvas, e_comp_wl_capture_canvas_free);
    if (ws->source) e_comp_wl_capture_source_stopped(ws->source);
+}
+
+static void
+_e_comp_wl_capture_window_cb_area(void *data, Evas *evas EINA_UNUSED, Evas_Object *obj EINA_UNUSED,
+                                  void *event EINA_UNUSED)
+{
+   Window_Source *ws = data;
+
+   if (ws->source) e_comp_wl_capture_source_area_changed(ws->source);
+}
+
+/* The window moves, resizes, is shown or hidden under a pointer that does not
+ * move: the cursors over it follow. */
+static void
+_e_comp_wl_capture_window_area_watch(Window_Source *ws, Eina_Bool watch)
+{
+   static const Evas_Callback_Type types[] =
+   {
+      EVAS_CALLBACK_MOVE, EVAS_CALLBACK_RESIZE, EVAS_CALLBACK_SHOW, EVAS_CALLBACK_HIDE
+   };
+   unsigned int i;
+
+   for (i = 0; i < EINA_C_ARRAY_LENGTH(types); i++)
+     {
+        if (watch)
+          evas_object_event_callback_add(ws->ec->frame, types[i],
+                                         _e_comp_wl_capture_window_cb_area, ws);
+        else
+          evas_object_event_callback_del_full(ws->ec->frame, types[i],
+                                              _e_comp_wl_capture_window_cb_area, ws);
+     }
 }
 
 /* Whether the main canvas shows the window: it can be asked to hide an
@@ -605,10 +640,39 @@ _e_comp_wl_capture_window_free(void *impl)
    free(ws);
 }
 
+/* The toplevel's surface, which is where the pointer is placed in the frame
+ * of the window, and not the frame E draws around it. A window that is
+ * minimized or on a desktop that is not shown is not on the screen, so the
+ * pointer is not over it. */
+static Eina_Bool
+_e_comp_wl_capture_window_area_get(void *impl, Eina_Rectangle *area)
+{
+   Window_Source *ws = impl;
+
+   if ((!ws->ec) || (!_e_comp_wl_capture_window_shown(ws))) return EINA_FALSE;
+   EINA_RECTANGLE_SET(area, ws->ec->client.x, ws->ec->client.y, ws->ec->comp_data->surface_w,
+                      ws->ec->comp_data->surface_h);
+   return EINA_TRUE;
+}
+
+/* The desktop shown or the iconic state of a window changed. */
+static Eina_Bool
+_e_comp_wl_capture_window_cb_shown(void *data EINA_UNUSED, int type EINA_UNUSED,
+                                   void *event EINA_UNUSED)
+{
+   Window_Source *ws;
+   Eina_List *l;
+
+   EINA_LIST_FOREACH(_window_sources, l, ws)
+     if (ws->source) e_comp_wl_capture_source_area_changed(ws->source);
+   return ECORE_CALLBACK_PASS_ON;
+}
+
 static const E_Comp_Wl_Capture_Source_Funcs _window_source_funcs =
 {
    _e_comp_wl_capture_window_size_get,
    _e_comp_wl_capture_window_render,
+   _e_comp_wl_capture_window_area_get,
    _e_comp_wl_capture_window_wanted_set,
    _e_comp_wl_capture_window_free
 };
@@ -634,6 +698,7 @@ _e_comp_wl_capture_window_cb_create_source(struct wl_client *client,
    if (ec)
      {
         ws->ec = ec;
+        _e_comp_wl_capture_window_area_watch(ws, EINA_TRUE);
         _e_comp_wl_capture_window_size_of(ws, ec, &ws->w, &ws->h);
         _e_comp_wl_capture_window_tree_sync(ws);
         ws->damaged = EINA_FALSE;
@@ -717,6 +782,11 @@ e_comp_wl_capture_window_init(void)
         return EINA_FALSE;
      }
    _hook_del = e_client_hook_add(E_CLIENT_HOOK_DEL, _e_comp_wl_capture_window_hook_del, NULL);
+   E_LIST_HANDLER_APPEND(_handlers, E_EVENT_DESK_SHOW, _e_comp_wl_capture_window_cb_shown, NULL);
+   E_LIST_HANDLER_APPEND(_handlers, E_EVENT_CLIENT_ICONIFY, _e_comp_wl_capture_window_cb_shown,
+                         NULL);
+   E_LIST_HANDLER_APPEND(_handlers, E_EVENT_CLIENT_UNICONIFY, _e_comp_wl_capture_window_cb_shown,
+                         NULL);
    return EINA_TRUE;
 }
 
@@ -730,6 +800,7 @@ e_comp_wl_capture_window_shutdown(void)
    EINA_LIST_FOREACH_SAFE(_window_sources, l, ll, ws)
      _e_comp_wl_capture_window_stop(ws);
    E_FREE_FUNC(_hook_del, e_client_hook_del);
+   E_FREE_LIST(_handlers, ecore_event_handler_del);
    wl_global_destroy(_global);
    _global = NULL;
 }

@@ -3,7 +3,10 @@
 
 /* What the sessions of ext_image_copy_capture_v1 capture: a source is made by
  * a factory (the output one is e_comp_wl_capture_output.c) and implements
- * these functions for a session to call. All of them run in the main loop. */
+ * these functions for a session to call. All of them run in the main loop.
+ * The source of a cursor session's images is made by e_comp_wl_capture_cursor.c
+ * without a resource: it is a source of its own, not something a client
+ * names. */
 typedef struct _E_Comp_Wl_Capture_Source E_Comp_Wl_Capture_Source;
 
 typedef enum
@@ -28,10 +31,16 @@ typedef struct
     * e_comp_wl_capture_source_damage() and sent once it returns. */
    E_Comp_Wl_Capture_Render (*render)(void *impl, void *pixels, int stride,
                                       const Eina_Rectangle *damage, unsigned int count);
+   /* Where the source is on the canvas, in canvas pixels, for a cursor session
+    * to tell where the pointer is on it. size_get() is what that area is in
+    * pixels of the source. EINA_FALSE while the source is nowhere (a window
+    * that is not shown), and for what is not a place at all. */
+   Eina_Bool (*area_get)(void *impl, Eina_Rectangle *area);
    /* A frame is wanted (EINA_TRUE) or no frame is pending any more. While
     * none is wanted the output and window sources draw nothing and allocate
     * nothing for a change: they keep where things changed in a box of their
-    * own and tell the sessions of it when a frame is wanted again. */
+    * own and tell the sessions of it when a frame is wanted again. The
+    * cursor image source reports each new cursor image as it comes. */
    void      (*wanted_set)(void *impl, Eina_Bool wanted);
    void      (*free)(void *impl);
 } E_Comp_Wl_Capture_Source_Funcs;
@@ -58,6 +67,13 @@ EINTERN void e_comp_wl_capture_source_unref(E_Comp_Wl_Capture_Source *source);
  * create_session does. */
 EINTERN void e_comp_wl_capture_session_add(struct wl_client *client, uint32_t version,
                                            uint32_t id, E_Comp_Wl_Capture_Source *source);
+/* Where source is on the canvas and its size in its own pixels, for the
+ * pointer to be placed on it. EINA_FALSE when it is not anywhere, which a
+ * stopped source never is. */
+EINTERN Eina_Bool e_comp_wl_capture_source_area_get(E_Comp_Wl_Capture_Source *source,
+                                                    Eina_Rectangle *area, int *w, int *h);
+/* The area of source changed, or it came to be shown or hidden. */
+EINTERN void e_comp_wl_capture_source_area_changed(E_Comp_Wl_Capture_Source *source);
 /* The content changed in rect (NULL: everywhere) at time, in seconds of
  * ecore_time_get(). A frame that waits for a change is rendered, and sent,
  * before this returns, with this rectangle as its damage: a source with
@@ -104,6 +120,24 @@ EINTERN Eina_Bool e_comp_wl_capture_dmabuf_rows_copy(const E_Comp_Wl_Capture_Pla
 /* Creates ext_image_copy_capture_manager_v1 and the source factories. */
 EINTERN Eina_Bool e_comp_wl_capture_init(void);
 EINTERN void      e_comp_wl_capture_shutdown(void);
+
+/* Cursor sessions, and the source of their images. The pointer moved to x, y
+ * in canvas pixels. */
+EINTERN void e_comp_wl_capture_cursor_moved(int x, int y);
+/* What the seat shows as a cursor may have changed: another surface, or none,
+ * or another hotspot. */
+EINTERN void e_comp_wl_capture_cursor_changed(void);
+/* The surface of ec, a client's cursor, was committed with new content. */
+EINTERN void e_comp_wl_capture_cursor_committed(E_Client *ec);
+/* Makes the cursor session of id on client, of version, for the pointer over
+ * source. */
+EINTERN void e_comp_wl_capture_cursor_session_add(struct wl_client *client, uint32_t version,
+                                                  uint32_t id, E_Comp_Wl_Capture_Source *source);
+/* source moved, or was shown or hidden, under the pointer: the cursors over
+ * it are placed again. */
+EINTERN void e_comp_wl_capture_cursor_source_moved(E_Comp_Wl_Capture_Source *source);
+/* source was stopped: the cursors over it leave it. */
+EINTERN void e_comp_wl_capture_cursor_source_stopped(E_Comp_Wl_Capture_Source *source);
 
 /* The factory of the sources that are an output, and what ends them. */
 EINTERN Eina_Bool e_comp_wl_capture_output_init(void);

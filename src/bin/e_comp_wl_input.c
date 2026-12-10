@@ -6,6 +6,7 @@
 #include <Ecore_Drm2.h>
 #endif
 #include <Efl_Canvas_Wl.h>
+#include "e_comp_wl_capture.h"
 
 E_API int E_EVENT_TEXT_INPUT_PANEL_VISIBILITY_CHANGE = -1;
 static xkb_keycode_t (*_xkb_keymap_key_by_name)(void *, const char *);
@@ -78,6 +79,7 @@ _e_comp_wl_input_pointer_cb_cursor_set(struct wl_client *client EINA_UNUSED, str
           {
              ecore_evas_cursor_unset(e_comp->ee);
              evas_object_hide(e_comp->pointer->o_ptr);
+             e_comp_wl_capture_cursor_changed();
           }
         return;
      }
@@ -147,6 +149,7 @@ _e_comp_wl_input_cb_pointer_unbind(struct wl_resource *resource)
    e_comp_wl->ptr.resources =
      eina_list_remove(e_comp_wl->ptr.resources, resource);
    free(ptr);
+   e_comp_wl_capture_cursor_changed();
 }
 
 static void
@@ -595,6 +598,27 @@ e_comp_wl_input_pointer_cursor_update(E_Comp_Wl_Pointer *ptr)
      }
    else
      e_pointer_object_set(e_comp->pointer, NULL, 0, 0);
+   e_comp_wl_capture_cursor_changed();
+}
+
+EINTERN Eina_Bool
+e_comp_wl_input_pointer_cursor_get(E_Client **ec, int *x, int *y)
+{
+   E_Comp_Wl_Pointer *ptr;
+   struct wl_resource *res;
+   Eina_List *l;
+
+   EINA_LIST_FOREACH(e_comp_wl->ptr.resources, l, res)
+     {
+        ptr = wl_resource_get_user_data(res);
+        if (!ptr->entered) continue;
+        if ((!ptr->cursor_set) || e_comp_util_mouse_grabbed()) return EINA_FALSE;
+        *ec = ptr->cursor;
+        *x = ptr->offset.x;
+        *y = ptr->offset.y;
+        return EINA_TRUE;
+     }
+   return EINA_FALSE;
 }
 
 EINTERN Eina_Bool

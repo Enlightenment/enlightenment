@@ -715,6 +715,16 @@ _e_comp_wl_capture_manager_cb_create_session(struct wl_client *client, struct wl
 }
 
 static void
+_e_comp_wl_capture_manager_cb_create_pointer_cursor_session(struct wl_client *client,
+                                                            struct wl_resource *resource,
+                                                            uint32_t id, struct wl_resource *source,
+                                                            struct wl_resource *pointer EINA_UNUSED)
+{
+   e_comp_wl_capture_cursor_session_add(client, wl_resource_get_version(resource), id,
+                                        wl_resource_get_user_data(source));
+}
+
+static void
 _e_comp_wl_capture_manager_cb_destroy(struct wl_client *client EINA_UNUSED,
                                       struct wl_resource *resource)
 {
@@ -724,9 +734,7 @@ _e_comp_wl_capture_manager_cb_destroy(struct wl_client *client EINA_UNUSED,
 static const struct ext_image_copy_capture_manager_v1_interface _manager_interface =
 {
    _e_comp_wl_capture_manager_cb_create_session,
-   /* create_pointer_cursor_session: not implemented, libwayland fails the
-    * client that sends it with invalid_method. */
-   NULL,
+   _e_comp_wl_capture_manager_cb_create_pointer_cursor_session,
    _e_comp_wl_capture_manager_cb_destroy
 };
 
@@ -811,6 +819,23 @@ e_comp_wl_capture_source_add(struct wl_client *client, uint32_t id,
    return source;
 }
 
+EINTERN Eina_Bool
+e_comp_wl_capture_source_area_get(E_Comp_Wl_Capture_Source *source, Eina_Rectangle *area,
+                                  int *w, int *h)
+{
+   if (source->stopped) return EINA_FALSE;
+   if (!source->funcs->area_get(source->impl, area)) return EINA_FALSE;
+   source->funcs->size_get(source->impl, w, h);
+   return EINA_TRUE;
+}
+
+EINTERN void
+e_comp_wl_capture_source_area_changed(E_Comp_Wl_Capture_Source *source)
+{
+   if (source->stopped) return;
+   e_comp_wl_capture_cursor_source_moved(source);
+}
+
 EINTERN void
 e_comp_wl_capture_source_damage(E_Comp_Wl_Capture_Source *source, const Eina_Rectangle *rect,
                                 double time)
@@ -869,6 +894,7 @@ e_comp_wl_capture_source_stopped(E_Comp_Wl_Capture_Source *source)
 
    if (source->stopped) return;
    source->stopped = EINA_TRUE;
+   e_comp_wl_capture_cursor_source_stopped(source);
    EINA_LIST_FOREACH(source->sessions, l, session)
      {
         if (session->frame && session->frame->pending)
