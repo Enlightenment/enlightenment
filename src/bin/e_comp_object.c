@@ -4727,9 +4727,11 @@ e_comp_object_util_frame_mirror_add(Evas_Object *obj)
    return o_sh;
 }
 
-/* create a duplicate of an evas object */
-E_API Evas_Object *
-e_comp_object_util_mirror_add(Evas_Object *obj)
+/* create a duplicate of an evas object, as an image object of evas. A client's
+ * comp object can be mirrored on any canvas, which keeps the mirror up to
+ * date as it does for those of its own; any other object only on its own. */
+EINTERN Evas_Object *
+e_comp_object_util_mirror_add_on(Evas_Object *obj, Evas *evas)
 {
    Evas_Object *o;
    int w, h;
@@ -4741,7 +4743,8 @@ e_comp_object_util_mirror_add(Evas_Object *obj)
      cw = evas_object_data_get(obj, "comp_mirror");
    if (!cw)
      {
-        o = evas_object_image_filled_add(evas_object_evas_get(obj));
+        if (evas != evas_object_evas_get(obj)) return NULL;
+        o = evas_object_image_filled_add(evas);
         evas_object_image_colorspace_set(o, EVAS_COLORSPACE_ARGB8888);
         evas_object_image_smooth_scale_set(o, e_comp_config_get()->smooth_windows);
         evas_object_image_alpha_set(o, 1);
@@ -4749,7 +4752,7 @@ e_comp_object_util_mirror_add(Evas_Object *obj)
         return o;
      }
    if ((!cw->ec) || (!e_pixmap_size_get(cw->ec->pixmap, &w, &h))) return NULL;
-   o = evas_object_image_filled_add(evas_object_evas_get(obj));
+   o = evas_object_image_filled_add(evas);
    evas_object_image_colorspace_set(o, EVAS_COLORSPACE_ARGB8888);
    evas_object_image_smooth_scale_set(o, e_comp_config_get()->smooth_windows);
    evas_object_image_buffer_crop_set(o, cw->content_crop.x, cw->content_crop.y,
@@ -4806,8 +4809,15 @@ e_comp_object_util_mirror_add(Evas_Object *obj)
       if (dirty)
         evas_object_image_data_update_add(o, 0, 0, w, h);
    }
+   _e_comp_object_content_orient_apply(cw, o);
    evas_object_image_pixels_get_callback_set(o, _e_comp_object_mirror_pixels_get, cw);
    return o;
+}
+
+E_API Evas_Object *
+e_comp_object_util_mirror_add(Evas_Object *obj)
+{
+   return e_comp_object_util_mirror_add_on(obj, evas_object_evas_get(obj));
 }
 
 //////////////////////////////////////////////////////

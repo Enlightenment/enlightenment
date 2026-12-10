@@ -43,6 +43,7 @@ E_API void e_comp_object_iconic_preview_add(Evas_Object *obj);
 E_API void e_comp_object_iconic_preview_del(Evas_Object *obj);
 E_API Evas_Object *e_comp_object_client_add(E_Client *ec);
 E_API Evas_Object *e_comp_object_util_mirror_add(Evas_Object *obj);
+EINTERN Evas_Object *e_comp_object_util_mirror_add_on(Evas_Object *obj, Evas *evas);
 E_API Evas_Object *e_comp_object_util_frame_mirror_add(Evas_Object *obj);
 E_API void e_comp_object_util_type_set(Evas_Object *obj, E_Comp_Object_Type type);
 E_API Evas_Object *e_comp_object_util_add(Evas_Object *obj, E_Comp_Object_Type type);
