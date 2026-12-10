@@ -1066,7 +1066,10 @@ main(void)
    Screen screen;
    Tk_Toplevel *top;
    Tk *tk;
+   /* The case that resizes the output runs on its own: where the output is a
+    * window of another compositor, it cannot be resized. */
    const char *only = getenv("E_TEST_CAPTURE_ONLY");
+   int resize_only = only && !strcmp(only, "resize");
 
    _hidden_and_shown();
 
@@ -1080,6 +1083,13 @@ main(void)
    if (only && !strcmp(only, "bench"))
      {
         _bench(&ck, &s, top, &screen);
+        tk_disconnect(tk);
+        return 0;
+     }
+   if (resize_only)
+     {
+        _resize(&ck, &s, top, &screen);
+        printf(PROG ": ok\n");
         tk_disconnect(tk);
         return 0;
      }
@@ -1097,7 +1107,6 @@ main(void)
    _constraints_fail();
    _truncated_capture();
    _abandon();
-   _resize(&ck, &s, top, &screen);
    _removed(top, &screen);
    _truncated_window();
 
