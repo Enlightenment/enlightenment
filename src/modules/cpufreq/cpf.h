@@ -54,6 +54,7 @@ void             cpf_event_callback_add(Cpf_Event event, void (*cb) (void *data)
 void             cpf_event_callback_del(Cpf_Event event, void (*cb) (void *data), void *data);
 void             cpf_perf_level_set(int level); // 0-100
 int              cpf_perf_level_get(void); // 0-100
+int              cpf_perf_level_cached_get(void);
 const Cpf_Stats *cpf_perf_stats_get(void); // per core stat/freq info
 void             cpf_render_req(Cpf_Render_Type type, int w, int h);
 void             cpf_render_unreq(Cpf_Render_Type type, int w, int h);

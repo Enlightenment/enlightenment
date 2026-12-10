@@ -32,6 +32,7 @@ struct _Instance
   Eina_List       *strings;
   int              gadimg_w, gadimg_h;
   int              popup_w;
+  int              shown_power_level;
 };
 
 static void      _button_cb_mouse_down(void *data, Evas *e, Evas_Object *obj, void *event_info);
@@ -40,6 +41,25 @@ static Eina_Bool _cpufreq_event_cb_powersave(void *data EINA_UNUSED, int type, v
 static E_Config_DD *conf_edd = NULL;
 
 Config *cpufreq_config = NULL;
+
+static void
+_e_cpufreq_gadget_power_level_update(Instance *inst)
+{
+   static double next_query;
+   double now = ecore_time_get();
+   int level = cpf_perf_level_cached_get();
+   char value[16];
+
+   if (now >= next_query)
+     {
+        cpf_perf_level_get();
+        next_query = now + 2.0;
+     }
+   if (inst->shown_power_level == level) return;
+   inst->shown_power_level = level;
+   snprintf(value, sizeof(value), "%d", level);
+   edje_object_part_text_set(inst->o_cpu, "e.text.cpu.profile", value);
+}
 
 static void
 _cb_cpf_render(void *data)
@@ -51,6 +71,7 @@ _cb_cpf_render(void *data)
   char             buf[128];
   Evas_Object     *o;
 
+  _e_cpufreq_gadget_power_level_update(inst);
   if (!stats) return;
   for (i = 0; i < stats->rend_num; i++)
     {
@@ -224,6 +245,7 @@ _gc_init(E_Gadcon *gc, const char *name, const char *id, const char *style)
 
    inst->gcc = gcc;
    inst->o_cpu = o_base;
+   inst->shown_power_level = -2;
    inst->popup_w = ELM_SCALE_SIZE(320);
 
    evas_object_event_callback_add(o_base, EVAS_CALLBACK_MOUSE_DOWN,
@@ -237,6 +259,7 @@ _gc_init(E_Gadcon *gc, const char *name, const char *id, const char *style)
 
    cpf_render_req(CPF_RENDER_COLORBAR_ALL, inst->popup_w, 128);
    cpf_event_callback_add(CPF_EVENT_STATS, _cb_cpf_render, inst);
+   _e_cpufreq_gadget_power_level_update(inst);
    return gcc;
 }
 

@@ -413,7 +413,7 @@ cpf_shutdown(void)
 { // shut down everything
   int i;
 
-  e_system_handler_add("cpufreq-pwr-get", _cb_system_pwr_get, NULL);
+  e_system_handler_del("cpufreq-pwr-get", _cb_system_pwr_get, NULL);
   ecore_thread_cancel(_poll_thread);
   _poll_thread = NULL;
   eina_lock_take(&_poll_thread_lock);
@@ -511,6 +511,12 @@ int
 cpf_perf_level_get(void)
 { // get current level
   e_system_send("cpufreq-pwr-get", NULL);
+  return cpf_perf_level_cached_get();
+}
+
+int
+cpf_perf_level_cached_get(void)
+{
   return _cpu_level;
 }
 
