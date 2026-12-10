@@ -33,4 +33,18 @@ EINTERN E_Comp_Wl_Capture_Render e_comp_wl_capture_canvas_render(E_Comp_Wl_Captu
                                                                  const Eina_Rectangle *damage,
                                                                  unsigned int count);
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* The canvas of the GL one, for the source to tell the core of it with
+ * e_comp_wl_capture_source_canvas_set(). */
+EINTERN Ecore_Evas *e_comp_wl_capture_canvas_ee_get(const E_Comp_Wl_Capture_Canvas *canvas);
+/* Draws what changed, and the rectangles of damage, which the target of the
+ * canvas does not hold, into target. DONE when the canvas was rendered or had
+ * nothing to render; FAILED when it could not be, and then target is to be
+ * freed and made again; never LATER. */
+EINTERN E_Comp_Wl_Capture_Render
+e_comp_wl_capture_canvas_render_dmabuf(E_Comp_Wl_Capture_Canvas *canvas,
+                                       Ecore_Evas_Gl_Drm_Target *target,
+                                       const Eina_Rectangle *damage, unsigned int count);
+#endif
+
 #endif

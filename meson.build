@@ -326,6 +326,13 @@ if (cc.has_function('ecore_evas_gl_drm_offscreen_new',
                     prefix: '#define EFL_BETA_API_SUPPORT\n#include <Ecore_Evas.h>',
                     dependencies: dep_ecore_evas))
   config_h.set('HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN', '1')
+  # A canvas of it can render into a dmabuf the caller gives, which a capture
+  # offers its clients.
+  if cc.has_function('ecore_evas_gl_drm_render_into',
+                     prefix: '#define EFL_BETA_API_SUPPORT\n#include <Ecore_Evas.h>',
+                     dependencies: dep_ecore_evas)
+    config_h.set('HAVE_ECORE_EVAS_GL_DRM_TARGET', '1')
+  endif
 endif
 
 dep_wayland = []

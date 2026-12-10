@@ -84,6 +84,7 @@ static Eina_List *_handlers = NULL;
 static Eina_List *_window_sources = NULL;
 
 static void _e_comp_wl_capture_window_area_watch(Window_Source *ws, Eina_Bool watch);
+static void _e_comp_wl_capture_window_canvas_told(Window_Source *ws);
 static void _e_comp_wl_capture_window_damage_add(Window_Source *ws, int x, int y, int w, int h);
 static void _e_comp_wl_capture_window_cb_damage(void *data, Evas_Object *obj, void *event);
 static void _e_comp_wl_capture_window_cb_dirty(void *data, Evas_Object *obj, void *event);
@@ -360,12 +361,55 @@ _e_comp_wl_capture_window_damage_flush(Window_Source *ws)
 static void
 _e_comp_wl_capture_window_canvas_drop(Window_Source *ws)
 {
+   E_Comp_Wl_Capture_Canvas *canvas;
    Surface_Node *node;
    Eina_List *l;
 
    EINA_LIST_FOREACH(ws->nodes, l, node)
      _e_comp_wl_capture_window_mirror_free(node);
-   E_FREE_FUNC(ws->canvas, e_comp_wl_capture_canvas_free);
+   if (!ws->canvas) return;
+   canvas = ws->canvas;
+   ws->canvas = NULL;
+   _e_comp_wl_capture_window_canvas_told(ws);
+   e_comp_wl_capture_canvas_free(canvas);
+}
+
+/* Has the sessions offered dmabuf buffers, when the main canvas is a GL
+ * offscreen one (the headless backends): its device and modifiers are those of
+ * the capture canvas, which is another GL offscreen canvas of the same
+ * process on the same node, and does not exist until a frame is wanted, which
+ * is after the sessions have their constraints. Any other main canvas (wl_drm,
+ * wl_wl, wl_x11, software) cannot be asked, EFL logs an error if it is, and
+ * offers none. */
+static void
+_e_comp_wl_capture_window_dmabuf_offer(Window_Source *ws)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   uint64_t *modifiers = NULL;
+   unsigned int count = 0;
+   dev_t device;
+
+   if ((!e_comp->gl) || (!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN)) ||
+       (!ecore_evas_gl_drm_node_get(e_comp->ee, &device)) ||
+       (!ecore_evas_gl_drm_target_modifiers_get(e_comp->ee, DMABUF_FORMAT_XRGB8888, &modifiers,
+                                                &count)))
+     return;
+   e_comp_wl_capture_source_dmabuf_set(ws->source, device, modifiers, count);
+   free(modifiers);
+#endif
+}
+
+/* The core draws dmabuf frames with the canvas: it is told of every change. */
+static void
+_e_comp_wl_capture_window_canvas_told(Window_Source *ws)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   if (ws->source)
+     e_comp_wl_capture_source_canvas_set(ws->source, ws->canvas ?
+                                         e_comp_wl_capture_canvas_ee_get(ws->canvas) : NULL);
+#else
+   (void)ws;
+#endif
 }
 
 /* The tree changed, or a surface of it did: brings the canvas to it, when a
@@ -441,6 +485,7 @@ _e_comp_wl_capture_window_cb_dirty(void *data, Evas_Object *obj EINA_UNUSED,
         if (ws->canvas)
           {
              e_comp_wl_capture_canvas_resize(ws->canvas, w, h);
+             _e_comp_wl_capture_window_canvas_told(ws);
              _e_comp_wl_capture_window_tree_update(ws);
           }
         e_comp_wl_capture_source_resized(ws->source);
@@ -505,7 +550,7 @@ _e_comp_wl_capture_window_stop(Window_Source *ws)
      _e_comp_wl_capture_window_node_del(node);
    if (ws->ec) _e_comp_wl_capture_window_area_watch(ws, EINA_FALSE);
    ws->ec = NULL;
-   E_FREE_FUNC(ws->canvas, e_comp_wl_capture_canvas_free);
+   _e_comp_wl_capture_window_canvas_drop(ws);
    if (ws->source) e_comp_wl_capture_source_stopped(ws->source);
 }
 
@@ -598,6 +643,23 @@ _e_comp_wl_capture_window_render(void *impl, void *pixels, int stride,
    return render;
 }
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+static E_Comp_Wl_Capture_Render
+_e_comp_wl_capture_window_render_dmabuf(void *impl, E_Comp_Wl_Capture_Target *target,
+                                        const Eina_Rectangle *damage, unsigned int count)
+{
+   Window_Source *ws = impl;
+   E_Comp_Wl_Capture_Render render;
+
+   if (!ws->canvas) return E_COMP_WL_CAPTURE_RENDER_FAILED;
+   if (_e_comp_wl_capture_window_update_pending(ws)) return E_COMP_WL_CAPTURE_RENDER_LATER;
+   render = e_comp_wl_capture_canvas_render_dmabuf(ws->canvas, e_comp_wl_capture_target_get(target),
+                                                   damage, count);
+   if (render == E_COMP_WL_CAPTURE_RENDER_DONE) _e_comp_wl_capture_window_callbacks_send(ws);
+   return render;
+}
+#endif
+
 static void
 _e_comp_wl_capture_window_wanted_set(void *impl, Eina_Bool wanted)
 {
@@ -618,6 +680,7 @@ _e_comp_wl_capture_window_wanted_set(void *impl, Eina_Bool wanted)
    else if (!ws->canvas_failed)
      {
         ws->canvas = e_comp_wl_capture_canvas_new(ws->w, ws->h);
+        if (ws->canvas) _e_comp_wl_capture_window_canvas_told(ws);
         if ((ws->canvas) && (!_e_comp_wl_capture_window_tree_sync(ws)))
           _e_comp_wl_capture_window_canvas_drop(ws);
         if (!ws->canvas)
@@ -674,7 +737,10 @@ static const E_Comp_Wl_Capture_Source_Funcs _window_source_funcs =
    _e_comp_wl_capture_window_render,
    _e_comp_wl_capture_window_area_get,
    _e_comp_wl_capture_window_wanted_set,
-   _e_comp_wl_capture_window_free
+   _e_comp_wl_capture_window_free,
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   _e_comp_wl_capture_window_render_dmabuf
+#endif
 };
 
 static void
@@ -713,6 +779,7 @@ _e_comp_wl_capture_window_cb_create_source(struct wl_client *client,
    if (!source) return;
    ws->source = source;
    if (!ec) e_comp_wl_capture_source_stopped(source);
+   else _e_comp_wl_capture_window_dmabuf_offer(ws);
 }
 
 static void

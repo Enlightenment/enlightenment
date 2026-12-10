@@ -248,6 +248,10 @@ foreach t: wl_protocol_tests
 endforeach
 
 dep_gbm = dependency('gbm', required: false)
+# A capture offers dmabuf buffers only when E is built with an EFL that can
+# render a canvas into a dmabuf: the tests of the ones it offers are not run
+# without that.
+capture_dmabuf_offered = config_h.has('HAVE_ECORE_EVAS_GL_DRM_TARGET')
 dmabuf_exes = {}
 if dep_gbm.found()
   foreach t : ['alpha', 'reuse', 'format_check']
@@ -274,6 +278,28 @@ if dep_gbm.found()
     env: gl_env,
     suite: 'gl',
     is_parallel: false,
+    timeout: 120,
+  )
+  # A session on a source the GPU draws offers dmabuf buffers and fills them;
+  # on the default suite, where nothing does, it offers none.
+  capture_dmabuf_exe = executable('test_wl_capture_dmabuf',
+    ['test_capture_dmabuf.c', tk_src, test_proto_src],
+    dependencies: [dependency('wayland-client'), dep_gbm],
+  )
+  if capture_dmabuf_offered
+    test('wl-capture-dmabuf',
+      run_gl,
+      args: [capture_dmabuf_exe],
+      env: gl_env,
+      suite: 'gl',
+      is_parallel: false,
+      timeout: 120,
+    )
+  endif
+  test('wl-capture-dmabuf-software',
+    find_program('run-nested.sh'),
+    args: [capture_dmabuf_exe, 'software'],
+    env: wl_test_env,
     timeout: 120,
   )
 endif

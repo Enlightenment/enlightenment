@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include "e_wl_testkit.h"
@@ -190,6 +191,16 @@ typedef struct
    int w, h;
    uint32_t formats[8];
    int format_count;
+   /* The dmabuf constraints of the last done: the device, once sent, and
+    * every pair of format and modifier. */
+   dev_t dmabuf_device;
+   int has_dmabuf_device;
+   struct
+   {
+      uint32_t format;
+      uint64_t modifier;
+   } dmabuf[64];
+   int dmabuf_count;
    int done;
    int stopped;
 } Ck_Session;
@@ -203,6 +214,34 @@ _ck_session_buffer_size(void *data, struct ext_image_copy_capture_session_v1 *se
    s->w = w;
    s->h = h;
    s->format_count = 0;
+   s->has_dmabuf_device = 0;
+   s->dmabuf_count = 0;
+}
+
+static void
+_ck_session_dmabuf_device(void *data, struct ext_image_copy_capture_session_v1 *session CK_UNUSED,
+                          struct wl_array *device)
+{
+   Ck_Session *s = data;
+
+   if (device->size != sizeof(dev_t)) return;
+   memcpy(&s->dmabuf_device, device->data, sizeof(dev_t));
+   s->has_dmabuf_device = 1;
+}
+
+static void
+_ck_session_dmabuf_format(void *data, struct ext_image_copy_capture_session_v1 *session CK_UNUSED,
+                          uint32_t format, struct wl_array *modifiers)
+{
+   Ck_Session *s = data;
+   const uint64_t *m;
+
+   wl_array_for_each(m, modifiers)
+     {
+        if (s->dmabuf_count >= 64) return;
+        s->dmabuf[s->dmabuf_count].format = format;
+        s->dmabuf[s->dmabuf_count++].modifier = *m;
+     }
 }
 
 static void
@@ -234,6 +273,8 @@ static const struct ext_image_copy_capture_session_v1_listener _ck_session_liste
 {
    .buffer_size = _ck_session_buffer_size,
    .shm_format = _ck_session_shm_format,
+   .dmabuf_device = _ck_session_dmabuf_device,
+   .dmabuf_format = _ck_session_dmabuf_format,
    .done = _ck_session_done,
    .stopped = _ck_session_stopped
 };
@@ -285,6 +326,28 @@ ck_session_toplevel(Ck *ck, Ck_Session *s, struct ext_foreign_toplevel_handle_v1
    ext_image_capture_source_v1_destroy(source);
    ext_image_copy_capture_session_v1_add_listener(s->session, &_ck_session_listener, s);
    ck_session_wait(ck, s, 1);
+}
+
+/* Two sessions on the one source of a toplevel the list announced, as a client
+ * that asks twice for the same window does with one source. */
+static inline void
+ck_session_toplevel_pair(Ck *ck, Ck_Session *s, Ck_Session *other,
+                         struct ext_foreign_toplevel_handle_v1 *handle)
+{
+   struct ext_image_capture_source_v1 *source;
+
+   if (!ck->toplevels) tk_fail(ck->tk, "no ext_foreign_toplevel_image_capture_source_manager_v1");
+   memset(s, 0, sizeof(*s));
+   memset(other, 0, sizeof(*other));
+   source = ext_foreign_toplevel_image_capture_source_manager_v1_create_source(ck->toplevels,
+                                                                              handle);
+   s->session = ext_image_copy_capture_manager_v1_create_session(ck->manager, source, 0);
+   other->session = ext_image_copy_capture_manager_v1_create_session(ck->manager, source, 0);
+   ext_image_capture_source_v1_destroy(source);
+   ext_image_copy_capture_session_v1_add_listener(s->session, &_ck_session_listener, s);
+   ext_image_copy_capture_session_v1_add_listener(other->session, &_ck_session_listener, other);
+   ck_session_wait(ck, s, 1);
+   ck_session_wait(ck, other, 1);
 }
 
 /* A second session on the source of the first, as a client that asks twice

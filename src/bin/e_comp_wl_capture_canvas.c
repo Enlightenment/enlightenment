@@ -19,6 +19,11 @@ struct _E_Comp_Wl_Capture_Canvas
 #ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
    Ecore_Evas_Gl_Drm_Frame *frame;
 #endif
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   /* A render into a dmabuf took changes since the last render into the
+    * canvas's own frame: that frame has not seen them. */
+   Eina_Bool consumed;
+#endif
 };
 
 static void *
@@ -149,10 +154,56 @@ e_comp_wl_capture_canvas_resize(E_Comp_Wl_Capture_Canvas *canvas, int w, int h)
    ecore_evas_resize(canvas->ee, w, h);
 }
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+EINTERN Ecore_Evas *
+e_comp_wl_capture_canvas_ee_get(const E_Comp_Wl_Capture_Canvas *canvas)
+{
+   return canvas->ee;
+}
+
+EINTERN E_Comp_Wl_Capture_Render
+e_comp_wl_capture_canvas_render_dmabuf(E_Comp_Wl_Capture_Canvas *canvas,
+                                       Ecore_Evas_Gl_Drm_Target *target,
+                                       const Eina_Rectangle *damage, unsigned int count)
+{
+   canvas->consumed = EINA_TRUE;
+   if (!ecore_evas_gl_drm_render_into(canvas->ee, target, damage, count))
+     {
+        DBG("the capture canvas cannot render into a dmabuf");
+        return E_COMP_WL_CAPTURE_RENDER_FAILED;
+     }
+   return E_COMP_WL_CAPTURE_RENDER_DONE;
+}
+
+/* A render into a dmabuf takes the changes of the canvas, and the frames the
+ * canvas draws itself never see them. The damage of a session covers every
+ * change since its last frame, those included, so drawing it again brings the
+ * frame up to date: needed only for the first render of those frames after one
+ * into a dmabuf, since from then on the frame has seen every change of the
+ * canvas again. A canvas that was never rendered into a dmabuf has nothing to
+ * make up for, and a shared memory client that damages all of its buffer would
+ * otherwise get a full redraw of the canvas each frame. */
+static void
+_e_comp_wl_capture_canvas_damage_add(E_Comp_Wl_Capture_Canvas *canvas,
+                                     const Eina_Rectangle *damage, unsigned int count)
+{
+   Evas *evas = ecore_evas_get(canvas->ee);
+   unsigned int i;
+
+   if (!canvas->consumed) return;
+   canvas->consumed = EINA_FALSE;
+   for (i = 0; i < count; i++)
+     evas_damage_rectangle_add(evas, damage[i].x, damage[i].y, damage[i].w, damage[i].h);
+}
+#endif
+
 EINTERN E_Comp_Wl_Capture_Render
 e_comp_wl_capture_canvas_render(E_Comp_Wl_Capture_Canvas *canvas, void *pixels, int stride,
                                 const Eina_Rectangle *damage, unsigned int count)
 {
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   if (e_comp->gl) _e_comp_wl_capture_canvas_damage_add(canvas, damage, count);
+#endif
    ecore_evas_manual_render(canvas->ee);
 #ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
    if (e_comp->gl)

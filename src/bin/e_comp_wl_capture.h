@@ -9,6 +9,13 @@
  * names. */
 typedef struct _E_Comp_Wl_Capture_Source E_Comp_Wl_Capture_Source;
 
+/* DRM_FORMAT_XRGB8888, the only format of the dmabuf a frame is drawn into:
+ * the frames of the GPU are opaque. */
+#define DMABUF_FORMAT_XRGB8888 0x34325258
+
+/* A dmabuf of a capturer, imported to be drawn into. */
+typedef struct _E_Comp_Wl_Capture_Target E_Comp_Wl_Capture_Target;
+
 typedef enum
 {
    E_COMP_WL_CAPTURE_RENDER_FAILED,
@@ -43,6 +50,13 @@ typedef struct
     * cursor image source reports each new cursor image as it comes. */
    void      (*wanted_set)(void *impl, Eina_Bool wanted);
    void      (*free)(void *impl);
+   /* NULL for a source that has no dmabuf (see e_comp_wl_capture_source_dmabuf_set()).
+    * Draws the current content in the rectangles of damage of the dmabuf of
+    * target, which has the size of the frame. Same results and rules as
+    * render(), and as render() it is given the rectangles that the dmabuf does
+    * not hold, whatever else the source drew since. */
+   E_Comp_Wl_Capture_Render (*render_dmabuf)(void *impl, E_Comp_Wl_Capture_Target *target,
+                                             const Eina_Rectangle *damage, unsigned int count);
 } E_Comp_Wl_Capture_Source_Funcs;
 
 /* Makes the ext_image_capture_source_v1 of id on client; impl is freed with
@@ -60,6 +74,26 @@ e_comp_wl_capture_source_add(struct wl_client *client, uint32_t id,
 EINTERN E_Comp_Wl_Capture_Source *
 e_comp_wl_capture_source_new(const E_Comp_Wl_Capture_Source_Funcs *funcs, void *impl,
                              const uint32_t *formats, unsigned int format_count);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* The source takes dmabuf buffers: XRGB8888 with one of the count modifiers,
+ * allocated on device. Called when the source is made, before any session of
+ * it exists, so that every session sends dmabuf_device and dmabuf_format with
+ * its first constraints; the canvas that draws into them is not needed for
+ * that and may be made later. Needs render_dmabuf(). */
+EINTERN void e_comp_wl_capture_source_dmabuf_set(E_Comp_Wl_Capture_Source *source, dev_t device,
+                                                 const uint64_t *modifiers, unsigned int count);
+/* The canvas render_dmabuf() draws with: the source says when it makes it, when
+ * it resizes it (a target is of the size the canvas had) and, with NULL, when
+ * it drops it. The core imports the dmabuf of a client when it renders into it,
+ * once, and keeps its target until the client's buffer goes, the canvas is
+ * set again or the source is stopped or freed: every call frees the targets
+ * made for the canvas before. With no canvas a dmabuf frame fails. */
+EINTERN void e_comp_wl_capture_source_canvas_set(E_Comp_Wl_Capture_Source *source,
+                                                 Ecore_Evas *canvas);
+/* What a source's render_dmabuf() gives its canvas to render into. */
+EINTERN Ecore_Evas_Gl_Drm_Target *e_comp_wl_capture_target_get(E_Comp_Wl_Capture_Target *target);
+#endif
+
 /* What keeps the source, and so impl, for as long as it is taken. */
 EINTERN void e_comp_wl_capture_source_ref(E_Comp_Wl_Capture_Source *source);
 EINTERN void e_comp_wl_capture_source_unref(E_Comp_Wl_Capture_Source *source);

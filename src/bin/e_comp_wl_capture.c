@@ -31,7 +31,31 @@ struct _E_Comp_Wl_Capture_Source
    unsigned int refs;
    Eina_Bool stopped;
    Eina_Bool wanted;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   /* What the source takes as dmabuf (e_comp_wl_capture_source_dmabuf_set()):
+    * no modifier when it takes none. The canvas it draws with, when it has
+    * one, and the targets of the dmabufs the clients gave, which belong to
+    * that canvas and have its size. */
+   dev_t device;
+   uint64_t *modifiers;
+   unsigned int modifier_count;
+   Ecore_Evas *canvas;
+   Eina_List *targets;
+#endif
 };
+
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+struct _E_Comp_Wl_Capture_Target
+{
+   E_Comp_Wl_Capture_Source *source;
+   struct wl_resource *buffer;
+   struct wl_listener buffer_destroy;
+   Ecore_Evas_Gl_Drm_Target *target;
+   /* Drawn into since it was made: until then it holds nothing, and what is
+    * stale in it is all of it. */
+   Eina_Bool drawn;
+};
+#endif
 
 struct _Session
 {
@@ -73,6 +97,9 @@ static unsigned int _delivering = 0;
 static Eina_List *_deferred = NULL;
 
 static void _e_comp_wl_capture_source_wanted_update(E_Comp_Wl_Capture_Source *source);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+static void _e_comp_wl_capture_source_targets_free(E_Comp_Wl_Capture_Source *source);
+#endif
 
 static void
 _e_comp_wl_capture_damage_free(Eina_List **list)
@@ -178,6 +205,10 @@ e_comp_wl_capture_source_unref(E_Comp_Wl_Capture_Source *source)
    if (--source->refs) return;
    _sources = eina_list_remove(_sources, source);
    _deferred = eina_list_remove(_deferred, source);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   _e_comp_wl_capture_source_targets_free(source);
+   free(source->modifiers);
+#endif
    source->funcs->free(source->impl);
    free(source->formats);
    free(source);
@@ -192,6 +223,31 @@ _e_comp_wl_capture_session_constraints_send(Session *session)
    ext_image_copy_capture_session_v1_send_buffer_size(session->resource, session->w, session->h);
    for (i = 0; i < source->format_count; i++)
      ext_image_copy_capture_session_v1_send_shm_format(session->resource, source->formats[i]);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   if (source->modifier_count)
+     {
+        struct wl_array array;
+        void *data;
+
+        wl_array_init(&array);
+        data = wl_array_add(&array, sizeof(dev_t));
+        if (data)
+          {
+             memcpy(data, &source->device, sizeof(dev_t));
+             ext_image_copy_capture_session_v1_send_dmabuf_device(session->resource, &array);
+          }
+        wl_array_release(&array);
+        wl_array_init(&array);
+        data = wl_array_add(&array, source->modifier_count * sizeof(uint64_t));
+        if (data)
+          {
+             memcpy(data, source->modifiers, source->modifier_count * sizeof(uint64_t));
+             ext_image_copy_capture_session_v1_send_dmabuf_format(session->resource,
+                                                                  DMABUF_FORMAT_XRGB8888, &array);
+          }
+        wl_array_release(&array);
+     }
+#endif
    ext_image_copy_capture_session_v1_send_done(session->resource);
 }
 
@@ -203,10 +259,46 @@ _e_comp_wl_capture_frame_fail(Frame *frame, uint32_t reason)
    if (frame->session) _e_comp_wl_capture_source_wanted_update(frame->session->source);
 }
 
-/* Whether a buffer is one the session accepts: of its size, and of a format
- * and stride a source can write. */
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* Whether a dmabuf is what the source offered: of its size, XRGB8888, drawn
+ * top to bottom, and of one of its modifiers on every plane. */
 static Eina_Bool
-_e_comp_wl_capture_buffer_fits(const Session *session, struct wl_shm_buffer *shm)
+_e_comp_wl_capture_dmabuf_fits(const Session *session, const struct linux_dmabuf_buffer *dmabuf)
+{
+   const E_Comp_Wl_Capture_Source *source = session->source;
+   const struct dmabuf_attributes *attr = &dmabuf->attributes;
+   unsigned int i;
+   int plane;
+
+   if ((!session->w) || (!session->h)) return EINA_FALSE;
+   if ((attr->width != session->w) || (attr->height != session->h) ||
+       (attr->format != DMABUF_FORMAT_XRGB8888) || attr->flags ||
+       (attr->n_planes < 1) || (attr->n_planes > MAX_DMABUF_PLANES))
+     return EINA_FALSE;
+   for (plane = 1; plane < attr->n_planes; plane++)
+     if (attr->modifier[plane] != attr->modifier[0]) return EINA_FALSE;
+   for (i = 0; i < source->modifier_count; i++)
+     if (source->modifiers[i] == attr->modifier[0]) return EINA_TRUE;
+   return EINA_FALSE;
+}
+#endif
+
+/* Whether a buffer is of a kind the source takes: shared memory, and a dmabuf
+ * when the source offers them. */
+static Eina_Bool
+_e_comp_wl_capture_buffer_known(const E_Comp_Wl_Capture_Source *source, struct wl_resource *buffer)
+{
+   if (wl_shm_buffer_get(buffer)) return EINA_TRUE;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   return source->modifier_count && linux_dmabuf_buffer_get(buffer);
+#else
+   (void)source;
+   return EINA_FALSE;
+#endif
+}
+
+static Eina_Bool
+_e_comp_wl_capture_shm_fits(const Session *session, struct wl_shm_buffer *shm)
 {
    unsigned int i;
 
@@ -219,6 +311,131 @@ _e_comp_wl_capture_buffer_fits(const Session *session, struct wl_shm_buffer *shm
      if (wl_shm_buffer_get_format(shm) == session->source->formats[i]) return EINA_TRUE;
    return EINA_FALSE;
 }
+
+/* Whether a buffer is one the session accepts: of its size, and, for shared
+ * memory, of a format and stride a source can write. */
+static Eina_Bool
+_e_comp_wl_capture_buffer_fits(const Session *session, struct wl_resource *buffer)
+{
+   struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
+
+   if (shm) return _e_comp_wl_capture_shm_fits(session, shm);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   if (session->source->modifier_count)
+     {
+        const struct linux_dmabuf_buffer *dmabuf = linux_dmabuf_buffer_get(buffer);
+
+        return dmabuf && _e_comp_wl_capture_dmabuf_fits(session, dmabuf);
+     }
+#endif
+   return EINA_FALSE;
+}
+
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+EINTERN Ecore_Evas_Gl_Drm_Target *
+e_comp_wl_capture_target_get(E_Comp_Wl_Capture_Target *target)
+{
+   return target->target;
+}
+
+static void
+_e_comp_wl_capture_target_free(E_Comp_Wl_Capture_Target *target)
+{
+   target->source->targets = eina_list_remove(target->source->targets, target);
+   wl_list_remove(&target->buffer_destroy.link);
+   ecore_evas_gl_drm_target_free(target->target);
+   free(target);
+}
+
+static void
+_e_comp_wl_capture_source_targets_free(E_Comp_Wl_Capture_Source *source)
+{
+   E_Comp_Wl_Capture_Target *target;
+
+   EINA_LIST_FREE(source->targets, target)
+     {
+        wl_list_remove(&target->buffer_destroy.link);
+        ecore_evas_gl_drm_target_free(target->target);
+        free(target);
+     }
+}
+
+static void
+_e_comp_wl_capture_target_buffer_destroy_cb(struct wl_listener *listener, void *data EINA_UNUSED)
+{
+   E_Comp_Wl_Capture_Target *target = wl_container_of(listener, target, buffer_destroy);
+
+   _e_comp_wl_capture_target_free(target);
+}
+
+/* The target of the dmabuf buffer of a client for the canvas of source: made
+ * the first time, and kept until the buffer goes or the canvas does. NULL when
+ * the source has no canvas or the canvas cannot draw into it. The buffer fits
+ * the session: see _e_comp_wl_capture_buffer_fits(). */
+static E_Comp_Wl_Capture_Target *
+_e_comp_wl_capture_target_find(E_Comp_Wl_Capture_Source *source, struct wl_resource *buffer)
+{
+   const struct linux_dmabuf_buffer *dmabuf = linux_dmabuf_buffer_get(buffer);
+   E_Comp_Wl_Capture_Target *target;
+   Ecore_Evas_Gl_Drm_Dmabuf import;
+   Eina_List *l;
+   int i;
+
+   EINA_LIST_FOREACH(source->targets, l, target)
+     if (target->buffer == buffer) return target;
+   if ((!dmabuf) || (!source->canvas)) return NULL;
+   memset(&import, 0, sizeof(import));
+   import.modifier = dmabuf->attributes.modifier[0];
+   import.format = dmabuf->attributes.format;
+   import.w = dmabuf->attributes.width;
+   import.h = dmabuf->attributes.height;
+   import.plane_count = dmabuf->attributes.n_planes;
+   for (i = 0; i < 4; i++)
+     {
+        import.fd[i] = (i < dmabuf->attributes.n_planes) ? dmabuf->attributes.fd[i] : -1;
+        import.stride[i] = dmabuf->attributes.stride[i];
+        import.offset[i] = dmabuf->attributes.offset[i];
+     }
+   target = E_NEW(E_Comp_Wl_Capture_Target, 1);
+   if (!target) return NULL;
+   target->target = ecore_evas_gl_drm_target_new(source->canvas, &import);
+   if (!target->target)
+     {
+        DBG("cannot draw into a %dx%d dmabuf of modifier %#llx for a capture", import.w, import.h,
+            (unsigned long long)import.modifier);
+        free(target);
+        return NULL;
+     }
+   target->source = source;
+   target->buffer = buffer;
+   target->buffer_destroy.notify = _e_comp_wl_capture_target_buffer_destroy_cb;
+   wl_resource_add_destroy_listener(buffer, &target->buffer_destroy);
+   source->targets = eina_list_append(source->targets, target);
+   return target;
+}
+
+EINTERN void
+e_comp_wl_capture_source_dmabuf_set(E_Comp_Wl_Capture_Source *source, dev_t device,
+                                    const uint64_t *modifiers, unsigned int count)
+{
+   EINA_SAFETY_ON_NULL_RETURN(modifiers);
+   EINA_SAFETY_ON_TRUE_RETURN(!count);
+   EINA_SAFETY_ON_NULL_RETURN(source->funcs->render_dmabuf);
+   EINA_SAFETY_ON_TRUE_RETURN(!!source->modifier_count);
+   source->modifiers = malloc(count * sizeof(uint64_t));
+   if (!source->modifiers) return;
+   memcpy(source->modifiers, modifiers, count * sizeof(uint64_t));
+   source->modifier_count = count;
+   source->device = device;
+}
+
+EINTERN void
+e_comp_wl_capture_source_canvas_set(E_Comp_Wl_Capture_Source *source, Ecore_Evas *canvas)
+{
+   _e_comp_wl_capture_source_targets_free(source);
+   source->canvas = canvas;
+}
+#endif
 
 /* What a session gave to the frame being written: the damage is detached
  * from the session first, so that a change reported while the source writes
@@ -262,6 +479,7 @@ _e_comp_wl_capture_frame_deliver(Frame *frame)
    E_Comp_Wl_Buffer *buffer;
    struct wl_shm_buffer *shm;
    struct wl_shm_pool *pool;
+   E_Comp_Wl_Capture_Target *target = NULL;
    unsigned int count = 0;
    Eina_List *l;
    double time;
@@ -270,7 +488,11 @@ _e_comp_wl_capture_frame_deliver(Frame *frame)
    shm = frame->buffer ? wl_shm_buffer_get(frame->buffer) : NULL;
    buffer = shm ? e_comp_wl_buffer_get(frame->buffer) : NULL;
    pool = buffer ? wl_shm_buffer_ref_pool(shm) : NULL;
-   if (!pool)
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   if (frame->buffer && (!shm) && source->funcs->render_dmabuf)
+     target = _e_comp_wl_capture_target_find(source, frame->buffer);
+#endif
+   if ((!pool) && (!target))
      {
         _e_comp_wl_capture_frame_fail(frame,
                                       EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
@@ -296,11 +518,31 @@ _e_comp_wl_capture_frame_deliver(Frame *frame)
         EINA_LIST_FOREACH(frame->damage, l, r)
           rects[count++] = *r;
      }
-   e_comp_wl_shm_guard_add(pool, buffer);
-   result = source->funcs->render(source->impl, wl_shm_buffer_get_data(shm),
-                                  wl_shm_buffer_get_stride(shm), rects, count);
-   e_comp_wl_shm_guard_release(pool, buffer);
-   wl_shm_pool_unref(pool);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   if (target)
+     {
+        if (!target->drawn)
+          {
+             EINA_RECTANGLE_SET(&rects[0], 0, 0, session->w, session->h);
+             count = 1;
+          }
+        result = source->funcs->render_dmabuf(source->impl, target, rects, count);
+        if (result == E_COMP_WL_CAPTURE_RENDER_DONE) target->drawn = EINA_TRUE;
+        /* After a failed render the target holds part of a frame, and every
+         * target of the canvas may be dead: the EFL says so of a canvas whose
+         * output was replaced. They are made again by the next frames. */
+        else if (result == E_COMP_WL_CAPTURE_RENDER_FAILED)
+          _e_comp_wl_capture_source_targets_free(source);
+     }
+   else
+#endif
+     {
+        e_comp_wl_shm_guard_add(pool, buffer);
+        result = source->funcs->render(source->impl, wl_shm_buffer_get_data(shm),
+                                       wl_shm_buffer_get_stride(shm), rects, count);
+        e_comp_wl_shm_guard_release(pool, buffer);
+        wl_shm_pool_unref(pool);
+     }
 
    if (result == E_COMP_WL_CAPTURE_RENDER_LATER)
      {
@@ -477,6 +719,26 @@ _e_comp_wl_capture_frame_cb_damage_buffer(struct wl_client *client EINA_UNUSED,
    _e_comp_wl_capture_damage_add(&frame->damage, x, y, w, h);
 }
 
+/* The size of a buffer of a client, shared memory or dmabuf. */
+static Eina_Bool
+_e_comp_wl_capture_buffer_size_get(struct wl_resource *buffer, int *w, int *h)
+{
+   struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
+   const struct linux_dmabuf_buffer *dmabuf;
+
+   if (shm)
+     {
+        *w = wl_shm_buffer_get_width(shm);
+        *h = wl_shm_buffer_get_height(shm);
+        return EINA_TRUE;
+     }
+   dmabuf = linux_dmabuf_buffer_get(buffer);
+   if (!dmabuf) return EINA_FALSE;
+   *w = dmabuf->attributes.width;
+   *h = dmabuf->attributes.height;
+   return EINA_TRUE;
+}
+
 /* The damage a client gives is whatever it holds of the buffer it attaches:
  * what is outside the buffer is of no use, and is not an error. The sums
  * are of 64 bits, for sizes that go up to INT32_MAX. */
@@ -509,7 +771,7 @@ _e_comp_wl_capture_frame_cb_capture(struct wl_client *client EINA_UNUSED,
 {
    Frame *frame = wl_resource_get_user_data(resource);
    Session *session = frame->session;
-   struct wl_shm_buffer *shm = NULL;
+   int w, h;
 
    if (frame->captured)
      {
@@ -523,10 +785,8 @@ _e_comp_wl_capture_frame_cb_capture(struct wl_client *client EINA_UNUSED,
                                "capture without a buffer");
         return;
      }
-   shm = wl_shm_buffer_get(frame->buffer);
-   if (shm)
-     _e_comp_wl_capture_frame_damage_clip(frame, wl_shm_buffer_get_width(shm),
-                                          wl_shm_buffer_get_height(shm));
+   if (_e_comp_wl_capture_buffer_size_get(frame->buffer, &w, &h))
+     _e_comp_wl_capture_frame_damage_clip(frame, w, h);
    frame->captured = EINA_TRUE;
 
    if (!session)
@@ -543,7 +803,8 @@ _e_comp_wl_capture_frame_cb_capture(struct wl_client *client EINA_UNUSED,
      }
    /* A source of no size yet has no constraints to hold a buffer to: the
     * frame waits for them. */
-   if ((!shm) || (session->w && (!_e_comp_wl_capture_buffer_fits(session, shm))))
+   if ((!_e_comp_wl_capture_buffer_known(session->source, frame->buffer)) ||
+       (session->w && (!_e_comp_wl_capture_buffer_fits(session, frame->buffer))))
      {
         _e_comp_wl_capture_frame_fail(frame,
                                       EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
@@ -859,10 +1120,13 @@ e_comp_wl_capture_source_resized(E_Comp_Wl_Capture_Source *source)
    Eina_List *l;
 
    if (source->stopped) return;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   /* The targets are of the canvas as it was. */
+   _e_comp_wl_capture_source_targets_free(source);
+#endif
    EINA_LIST_FOREACH(source->sessions, l, session)
      {
         Frame *frame = session->frame;
-        struct wl_shm_buffer *shm;
 
         source->funcs->size_get(source->impl, &session->w, &session->h);
         _e_comp_wl_capture_damage_free(&session->damage);
@@ -870,8 +1134,7 @@ e_comp_wl_capture_source_resized(E_Comp_Wl_Capture_Source *source)
         if ((!session->w) || (!session->h)) continue;
         _e_comp_wl_capture_session_constraints_send(session);
         if ((!frame) || (!frame->pending)) continue;
-        shm = frame->buffer ? wl_shm_buffer_get(frame->buffer) : NULL;
-        if ((!shm) || (!_e_comp_wl_capture_buffer_fits(session, shm)))
+        if ((!frame->buffer) || (!_e_comp_wl_capture_buffer_fits(session, frame->buffer)))
           _e_comp_wl_capture_frame_fail(frame,
                                         EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
      }
@@ -887,6 +1150,10 @@ e_comp_wl_capture_source_stopped(E_Comp_Wl_Capture_Source *source)
 
    if (source->stopped) return;
    source->stopped = EINA_TRUE;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   _e_comp_wl_capture_source_targets_free(source);
+   source->canvas = NULL;
+#endif
    e_comp_wl_capture_cursor_source_stopped(source);
    EINA_LIST_FOREACH(source->sessions, l, session)
      {
