@@ -1068,8 +1068,7 @@ _tasks_item_preview_add(Tasks_Item *item)
           e_comp_object_iconic_preview_add(ec->frame);
         item->live_preview_temp = 1;
      }
-   img = e_comp_object_util_frame_mirror_add(ec->frame);
-   if (!img) img = e_comp_object_util_mirror_add(ec->frame);
+   img = e_comp_object_util_mirror_add(ec->frame);
    if (!img)
      {
         _tasks_cb_timer_del(item);
