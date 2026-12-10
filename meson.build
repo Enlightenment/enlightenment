@@ -326,7 +326,7 @@ endif
 
 dep_wayland = []
 if get_option('wl') == true
-  wayland_protocols = dependency('wayland-protocols', version: '>= 1.34')
+  wayland_protocols = dependency('wayland-protocols', version: '>= 1.37')
   dir_wayland_protocols = wayland_protocols.get_pkgconfig_variable('pkgdatadir')
   wayland_version = '>= 1.17.0'
   dep_wayland = [ dependency('ecore-wl2'),
@@ -344,7 +344,7 @@ if get_option('wl') == true
     requires_drm = 'ecore-drm2'
     dep_wayland += dep_ecore_drm2
   endif
-  requires_wayland = ' '.join([ 'wayland-protocols >= 1.34',
+  requires_wayland = ' '.join([ 'wayland-protocols >= 1.37',
                                 'ecore-wl2',
                                 'efl-canvas-wl',
                                 requires_drm,
