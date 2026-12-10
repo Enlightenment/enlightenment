@@ -818,18 +818,26 @@ _no_canvas(void)
 
 /* Not a test, and not run by meson: E_TEST_CAPTURE_ONLY=bench has the window
  * captured BENCH_FRAMES times while the client changes a square of it before
- * each, and tells how long a frame took from its request to its being
- * ready, and how many frames E drew on the main canvas for each. */
+ * each, or all of it with E_TEST_CAPTURE_BENCH_REPAINT=1, and tells how long
+ * a frame took from its request to its being ready, and how many frames E
+ * drew on the main canvas for each. E_TEST_CAPTURE_BENCH_SIZE=WxH sets the
+ * size of the window. */
 static void
-_bench(Ck *ck, Ck_Session *s, Win *win)
+_bench(Ck *ck, Ck_List *list, int w, int h, int repaint)
 {
    double total = 0.0, start;
    unsigned int before;
+   Ck_Session s;
    Ck_Frame f;
+   Win win;
    int i;
 
-   ck_session_wait(ck, s, 1);
-   ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_ARGB8888);
+   _win_new(&win, ck, APP_ID, 0);
+   _win_paint(&win, LEFT, RIGHT, w, h);
+   tk_settle(ck->tk);
+   ck_session_toplevel(ck, &s, ck_list_wait(list, APP_ID)->handle, 0);
+   ck_session_wait(ck, &s, 1);
+   ck_frame_begin(ck, &s, &f, WL_SHM_FORMAT_ARGB8888);
    ck_frame_wait(ck, &f);
    ck_frame_end(&f);
    before = _frames_count();
@@ -838,18 +846,22 @@ _bench(Ck *ck, Ck_Session *s, Win *win)
      {
         double asked;
 
-        _win_square(win, (i * 37) % (win->w - SQUARE_SIZE), SQUARE_Y);
+        if (repaint)
+          _win_paint(&win, (i & 1) ? RIGHT : LEFT, (i & 1) ? LEFT : RIGHT, w, h);
+        else
+          _win_square(&win, (i * 37) % (win.w - SQUARE_SIZE), SQUARE_Y);
         asked = tk_now();
-        ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_ARGB8888);
+        ck_frame_begin(ck, &s, &f, WL_SHM_FORMAT_ARGB8888);
         ck_frame_wait(ck, &f);
         if (!f.ready) tk_fail(ck->tk, "bench: frame %d failed with reason %u", i, f.reason);
         total += tk_now() - asked;
         ck_frame_end(&f);
      }
    printf(PROG ": bench %dx%d: %.3f ms from request to ready, %.3f ms per loop, "
-          "%.2f frames drawn per frame captured\n", s->w, s->h, (total * 1000.0) / BENCH_FRAMES,
+          "%.2f frames drawn per frame captured\n", s.w, s.h, (total * 1000.0) / BENCH_FRAMES,
           ((tk_now() - start) * 1000.0) / BENCH_FRAMES,
           (double)(_frames_count() - before) / BENCH_FRAMES);
+   _win_del(&win);
 }
 
 /* A window that is minimized gets the callbacks of its frames from the
@@ -926,16 +938,22 @@ main(int argc, char **argv)
    ck_init(&ck, tk);
    _ctx_init(tk);
    ck_list_init(&list, tk);
-   _win_new(&win, &ck, APP_ID, 0);
-   ck_session_toplevel(&ck, &s, ck_list_wait(&list, APP_ID)->handle, 0);
-
    if ((getenv("E_TEST_CAPTURE_ONLY")) && (!strcmp(getenv("E_TEST_CAPTURE_ONLY"), "bench")))
      {
-        _bench(&ck, &s, &win);
-        _win_del(&win);
+        const char *size = getenv("E_TEST_CAPTURE_BENCH_SIZE");
+        int w = W, h = H;
+
+        if ((size) && (sscanf(size, "%dx%d", &w, &h) != 2)) tk_fail(tk, "bad bench size %s", size);
+        if ((w <= SQUARE_SIZE) || (h < (SQUARE_Y + SQUARE_SIZE)))
+          tk_fail(tk, "bench size %dx%d: the square of %d pixels at y %d needs a width over "
+                  "%d and a height of %d at least", w, h, SQUARE_SIZE, SQUARE_Y, SQUARE_SIZE,
+                  SQUARE_Y + SQUARE_SIZE);
+        _bench(&ck, &list, w, h, (getenv("E_TEST_CAPTURE_BENCH_REPAINT") != NULL));
         tk_disconnect(tk);
         return 0;
      }
+   _win_new(&win, &ck, APP_ID, 0);
+   ck_session_toplevel(&ck, &s, ck_list_wait(&list, APP_ID)->handle, 0);
    _constraints(&ck, &s);
    _first(&ck, &s);
    _idle_and_change(&ck, &s, &win);
