@@ -3,10 +3,22 @@
  * whether it is on the screen at all. Objects made on it are drawn by
  * e_comp_wl_capture_canvas_render() and by nothing else.
  *
- * With a GL main canvas it is a GL offscreen one, whose frame is read with
- * the GPU; the last frame is kept held, so that a render with nothing to
- * draw has something to read. Otherwise it is the buffer engine, in memory
- * the canvas owns. */
+ * With a GL main canvas it is a GL offscreen one. It is known to work beside
+ * the headless backend only. Beside wl_wl none is made
+ * (e_comp_wl_capture_canvas_new() returns NULL). Beside wl_drm none is made
+ * either: the engine refuses an offscreen canvas next to a device canvas, as
+ * the offscreen canvas documentation of EFL (Ecore_Evas.h) says. Beside wl_x11
+ * the call is made and has not been tested. NULL means no capture canvas: the
+ * frames of a window fail. A frame in shared memory is read from it with the GPU, and the last
+ * frame is kept held, so that a render with nothing to draw has something to
+ * read. A frame in a dmabuf is drawn into the dmabuf of the capturer, with no
+ * read back.
+ *
+ * Otherwise it is the buffer engine, and the frames are in shared memory
+ * only. With an EFL that has ecore_evas_buffer_render_into(), the canvas
+ * draws in the memory of the capturer when its rows and start are aligned to
+ * 4 bytes and the buffer is no more than INT_MAX bytes; else, and without
+ * that call, it draws in memory of its own and the rows are copied. */
 #define E_COMP_WL
 #include "e.h"
 #include "e_comp_wl_capture.h"

@@ -16,20 +16,27 @@
  * when the frame is written, and reading it renders the canvas first
  * (ecore_evas_buffer_pixels_get()), so it is the canvas as drawn then.
  *
+ * On the buffer canvas and the GL canvas, a frame in shared memory gets the
+ * rows of its damage copied from the memory of the buffer canvas, or read
+ * from the frame of the GL canvas with the GPU, which makes the main canvas
+ * draw again when the frame is asked for outside of the listener.
+ *
  * A frame of the GL canvas is also drawn into the dmabuf of a capturer that
- * offers one, with no copy and no GL of E's: the source has a capture
- * canvas (e_comp_wl_capture_canvas.h) of the size of its zone with one image
- * on it, the dmabuf of the main canvas frame as a native surface placed so
- * that the zone fills the canvas, and the core renders that canvas into the
- * dmabuf. The main canvas has few buffers (four with Mesa) and stops drawing
- * when they are all held, so the sources hold one between them: every source
- * with an image moves it to the buffer of each render, whatever zone that
- * render was told of for (the buffer holds the whole canvas), and the buffer
- * is held until the last of them has moved on. The image is made, changed
- * and deleted from the listener: it is not an object of the canvas that is
- * drawing. The canvas is made when the core first needs it for a dmabuf
- * frame, and when nobody asked for a frame for IMAGE_KEEP_SECONDS the image,
- * its hold and the canvas go.
+ * offers one, with no copy and no GL of E's. Only a GL offscreen main canvas
+ * (the headless backend) offers dmabuf buffers; on any other canvas, and with
+ * a software compositor, the frames are in shared memory. The source has a
+ * capture canvas (e_comp_wl_capture_canvas.h) of the size of its zone with
+ * one image on it, the dmabuf of the main canvas frame as a native surface
+ * placed so that the zone fills the canvas, and the core renders that canvas
+ * into the dmabuf. The main canvas has few buffers (four with Mesa) and stops
+ * drawing when they are all held, so the sources hold one between them: every
+ * source with an image moves it to the buffer of each render, whatever zone
+ * that render was told of for (the buffer holds the whole canvas), and the
+ * buffer is held until the last of them has moved on. The image is made,
+ * changed and deleted from the listener: it is not an object of the canvas
+ * that is drawing. The canvas is made when the core first needs it for a
+ * dmabuf frame, and when nobody asked for a frame for IMAGE_KEEP_SECONDS the
+ * image, its hold and the canvas go.
  *
  * A canvas that gives neither (X11, wl_drm and wl_wl) is read through an
  * Evas snapshot object over the zone: the canvas draws it with what is below,
@@ -278,11 +285,12 @@ _e_comp_wl_capture_output_image_geometry_set(Output_Source *os)
 
 /* Shows the buffer of the render frame is of on the capture canvas, in place of
  * the one before it. A frame of a zone that is not inside the canvas cannot be
- * exported: it is not a reason to drop the image of another zone. What the render changed is not marked on the image: a
- * render into a dmabuf draws the rectangles the dmabuf lacks, which the core
- * gives from what its sessions were told, and those are what the canvas draws
- * again. EINA_FALSE, with the image gone, when the canvas cannot show the
- * buffer. */
+ * exported: it is not a reason to drop the image of another zone. What the
+ * render changed is not marked on the image: a render into a dmabuf draws the
+ * rectangles the dmabuf lacks, which the core gives from what its sessions
+ * were told, and those are what the canvas draws again. EINA_FALSE when the
+ * frame gives no buffer to show: the image is then kept, on the buffer it
+ * still holds. EINA_FALSE with the image gone when Evas refuses the buffer. */
 static Eina_Bool
 _e_comp_wl_capture_output_image_show(Output_Source *os, const E_Comp_Canvas_Frame *frame)
 {
