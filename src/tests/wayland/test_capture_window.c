@@ -327,8 +327,7 @@ _frame_idle(Ck *ck, Ck_Session *s, Ck_Frame *f)
    memset(f, 0, sizeof(*f));
    f->w = s->w;
    f->h = s->h;
-   f->stride = f->w * 4;
-   f->buffer = ck_shm_buffer(ck, f->w, f->h, f->stride, WL_SHM_FORMAT_ARGB8888, &f->pixels, NULL);
+   f->buffer = ck_frame_buffer(ck, s, f, WL_SHM_FORMAT_ARGB8888);
    for (i = 0; i < (f->w * f->h); i++) f->pixels[i] = SENTINEL;
    ck_frame_begin_damaged(s, f, f->buffer, whole, 1);
    tk_sync(ck->tk);
@@ -344,9 +343,9 @@ _frame_expect(Ck *ck, Ck_Frame *f, uint32_t left, uint32_t right, const char *wh
 {
    ck_frame_wait(ck, f);
    if (!f->ready) tk_fail(ck->tk, "%s: the frame failed with reason %u", what, f->reason);
-   if (ck_pixel(f, 10, f->h / 2) != left)
+   if (!ck_pixel_is(ck, ck_pixel(f, 10, f->h / 2), left))
      tk_fail(ck->tk, "%s: %#x at the left, wanted %#x", what, ck_pixel(f, 10, f->h / 2), left);
-   if (ck_pixel(f, f->w - 10, f->h / 2) != right)
+   if (!ck_pixel_is(ck, ck_pixel(f, f->w - 10, f->h / 2), right))
      tk_fail(ck->tk, "%s: %#x at the right, wanted %#x", what,
              ck_pixel(f, f->w - 10, f->h / 2), right);
 }
@@ -384,11 +383,16 @@ _idle_and_change(Ck *ck, Ck_Session *s, Win *win)
    _win_square(win, SQUARE_X, SQUARE_Y);
    ck_frame_wait(ck, &f);
    if (!f.ready) tk_fail(ck->tk, "change: the frame failed with reason %u", f.reason);
-   if ((ck_pixel(&f, SQUARE_X + 8, SQUARE_Y + 8) != GREEN) || (!f.damage_count) ||
+   if ((!ck_pixel_is(ck, ck_pixel(&f, SQUARE_X + 8, SQUARE_Y + 8), GREEN)) || (!f.damage_count) ||
        (f.dx > SQUARE_X) || (f.dy > SQUARE_Y) || ((f.dx + f.dw) < (SQUARE_X + SQUARE_SIZE)) ||
        ((f.dy + f.dh) < (SQUARE_Y + SQUARE_SIZE)))
      tk_fail(ck->tk, "change: %#x at the square, damage %d,%d %dx%d of a square at %d,%d",
              ck_pixel(&f, SQUARE_X + 8, SQUARE_Y + 8), f.dx, f.dy, f.dw, f.dh, SQUARE_X, SQUARE_Y);
+   if ((!ck_pixel_is(ck, ck_pixel(&f, SQUARE_X + SQUARE_SIZE + 30, SQUARE_Y + 8), LEFT)) ||
+       (!ck_pixel_is(ck, ck_pixel(&f, f.w - 30, SQUARE_Y + 8), RIGHT)))
+     tk_fail(ck->tk, "change: %#x and %#x outside the square, the rest of the window is not there",
+             ck_pixel(&f, SQUARE_X + SQUARE_SIZE + 30, SQUARE_Y + 8),
+             ck_pixel(&f, f.w - 30, SQUARE_Y + 8));
    if ((f.dw >= f.w) && (f.dh >= f.h))
      tk_fail(ck->tk, "change: the damage is %d,%d %dx%d of a %dx%d window, for a square",
              f.dx, f.dy, f.dw, f.dh, f.w, f.h);
@@ -611,7 +615,7 @@ _no_border(Ck *ck, Ck_List *list)
    ck_frame_begin(ck, &s, &f, WL_SHM_FORMAT_ARGB8888);
    ck_frame_wait(ck, &f);
    if (!f.ready) tk_fail(ck->tk, "no-border: the frame failed with reason %u", f.reason);
-   if (ck_pixel(&f, 0, 0) != LEFT)
+   if (!ck_pixel_is(ck, ck_pixel(&f, 0, 0), LEFT))
      tk_fail(ck->tk, "no-border: %#x at 0,0, wanted the client's %#x", ck_pixel(&f, 0, 0), LEFT);
    ck_frame_end(&f);
    ext_image_copy_capture_session_v1_destroy(s.session);
@@ -821,10 +825,15 @@ _no_canvas(void)
  * each, or all of it with E_TEST_CAPTURE_BENCH_REPAINT=1, and tells how long
  * a frame took from its request to its being ready, and how many frames E
  * drew on the main canvas for each. E_TEST_CAPTURE_BENCH_SIZE=WxH sets the
- * size of the window. */
+ * size of the window. A frame gets a buffer of its own, allocated within the
+ * time measured, unless E_TEST_CAPTURE_BENCH_REUSE=1: then one buffer serves
+ * every frame, as a capturer that keeps its buffers does, and the client tells
+ * no damage of it. With E_TEST_CAPTURE_DMABUF=1 (a build with dmabuf) the
+ * buffers are dmabufs, which are not read back: the time is that of E's. */
 static void
 _bench(Ck *ck, Ck_List *list, int w, int h, int repaint)
 {
+   const int reuse = (getenv("E_TEST_CAPTURE_BENCH_REUSE") != NULL);
    double total = 0.0, start;
    unsigned int before;
    Ck_Session s;
@@ -838,8 +847,9 @@ _bench(Ck *ck, Ck_List *list, int w, int h, int repaint)
    ck_session_toplevel(ck, &s, ck_list_wait(list, APP_ID)->handle, 0);
    ck_session_wait(ck, &s, 1);
    ck_frame_begin(ck, &s, &f, WL_SHM_FORMAT_ARGB8888);
-   ck_frame_wait(ck, &f);
-   ck_frame_end(&f);
+   ck_frame_wait_done(ck, &f);
+   if (!f.ready) tk_fail(ck->tk, "bench: the first frame failed with reason %u", f.reason);
+   if (!reuse) ck_frame_end(&f);
    before = _frames_count();
    start = tk_now();
    for (i = 0; i < BENCH_FRAMES; i++)
@@ -851,16 +861,24 @@ _bench(Ck *ck, Ck_List *list, int w, int h, int repaint)
         else
           _win_square(&win, (i * 37) % (win.w - SQUARE_SIZE), SQUARE_Y);
         asked = tk_now();
-        ck_frame_begin(ck, &s, &f, WL_SHM_FORMAT_ARGB8888);
-        ck_frame_wait(ck, &f);
+        if (reuse)
+          {
+             ext_image_copy_capture_frame_v1_destroy(f.frame);
+             f.ready = f.failed = f.damage_count = 0;
+             ck_frame_begin_damaged(&s, &f, f.buffer, NULL, 0);
+          }
+        else
+          ck_frame_begin(ck, &s, &f, WL_SHM_FORMAT_ARGB8888);
+        ck_frame_wait_done(ck, &f);
         if (!f.ready) tk_fail(ck->tk, "bench: frame %d failed with reason %u", i, f.reason);
         total += tk_now() - asked;
-        ck_frame_end(&f);
+        if (!reuse) ck_frame_end(&f);
      }
    printf(PROG ": bench %dx%d: %.3f ms from request to ready, %.3f ms per loop, "
           "%.2f frames drawn per frame captured\n", s.w, s.h, (total * 1000.0) / BENCH_FRAMES,
           ((tk_now() - start) * 1000.0) / BENCH_FRAMES,
           (double)(_frames_count() - before) / BENCH_FRAMES);
+   if (reuse) ck_frame_end(&f);
    _win_del(&win);
 }
 
@@ -950,6 +968,9 @@ main(int argc, char **argv)
                   SQUARE_Y + SQUARE_SIZE);
         _bench(&ck, &list, w, h, (getenv("E_TEST_CAPTURE_BENCH_REPAINT") != NULL));
         tk_disconnect(tk);
+#ifdef CK_WITH_DMABUF
+        ck_dmabuf_fini();
+#endif
         return 0;
      }
    _win_new(&win, &ck, APP_ID, 0);
@@ -973,5 +994,8 @@ main(int argc, char **argv)
    printf(PROG ": ok\n");
    _win_del(&win);
    tk_disconnect(tk);
+#ifdef CK_WITH_DMABUF
+   ck_dmabuf_fini();
+#endif
    return 0;
 }

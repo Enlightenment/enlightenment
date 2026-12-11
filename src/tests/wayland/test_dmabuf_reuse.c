@@ -31,7 +31,7 @@ _old_drop(void)
 }
 
 static uint32_t
-_fill(int x __attribute__((unused)), void *data)
+_fill(int x __attribute__((unused)), int y __attribute__((unused)), void *data)
 {
    return *(const uint32_t *)data;
 }

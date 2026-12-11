@@ -154,7 +154,7 @@ _gbm_open(void)
    return NULL;
 }
 
-typedef uint32_t (*Fill)(int x, void *data);
+typedef uint32_t (*Fill)(int x, int y, void *data);
 
 /* A linear buffer with each pixel given by fill(). NULL, with ctx->failed
  * set, when E cannot import it. */
@@ -179,7 +179,7 @@ _buffer_new(Ctx *ctx, struct zwp_linux_dmabuf_v1 *dmabuf,
      {
         uint32_t *row = (uint32_t *)((unsigned char *)map + (y * stride));
 
-        for (x = 0; x < BUFFER_W; x++) row[x] = fill(x, data);
+        for (x = 0; x < BUFFER_W; x++) row[x] = fill(x, y, data);
      }
    gbm_bo_unmap(bo, map_data);
 

@@ -10,12 +10,20 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #include "e_wl_testkit.h"
+#ifdef CK_WITH_DMABUF
+#include <fcntl.h>
+#include <gbm.h>
+#include <time.h>
+
+#include "linux-dmabuf-unstable-v1-client-protocol.h"
+#endif
 #include "ext-foreign-toplevel-list-v1-client-protocol.h"
 #include "ext-image-capture-source-v1-client-protocol.h"
 #include "ext-image-copy-capture-v1-client-protocol.h"
@@ -165,7 +173,20 @@ typedef struct
    struct ext_output_image_capture_source_manager_v1 *outputs;
    struct ext_foreign_toplevel_image_capture_source_manager_v1 *toplevels;
    struct wl_shm *shm;
+#ifdef CK_WITH_DMABUF
+   /* The buffers of the frames made by ck_frame_begin() and ck_frame_buffer()
+    * are dmabufs of the capturer's own, when dmabuf_frames is set. */
+   struct wl_buffer *dmabuf_created;
+   int dmabuf_failed;
+   struct zwp_linux_dmabuf_v1 *dmabuf;
+   struct gbm_device *gbm;
+   int dmabuf_frames;
+#endif
 } Ck;
+
+#ifdef CK_WITH_DMABUF
+static inline void ck_dmabuf_frames_enable(Ck *ck);
+#endif
 
 /* Binds what the compositor advertises. The output source and the capture
  * manager are required; the toplevel source is NULL where there is none. */
@@ -181,6 +202,9 @@ ck_init(Ck *ck, Tk *tk)
    ck->toplevels = tk_bind(tk, &ext_foreign_toplevel_image_capture_source_manager_v1_interface, 1);
    ck->shm = tk_bind(tk, &wl_shm_interface, 1);
    if (!ck->shm) tk_fail(tk, "no wl_shm");
+#ifdef CK_WITH_DMABUF
+   if (getenv("E_TEST_CAPTURE_DMABUF")) ck_dmabuf_frames_enable(ck);
+#endif
 }
 
 /* The constraints of a session as the last done of the compositor left them,
@@ -382,6 +406,11 @@ typedef struct
    const Ck_Session *session;
    int done_at_fail;
    int damage_count;
+#ifdef CK_WITH_DMABUF
+   /* The dmabuf of the frame when it has one: pixels is then a copy of it, made
+    * when the frame is ready, with the X byte set. */
+   struct gbm_bo *bo;
+#endif
    /* The bounding box of the damage events. */
    int dx, dy, dw, dh;
    uint64_t time_ns;
@@ -486,6 +515,206 @@ ck_shm_buffer(Ck *ck, int w, int h, int stride, uint32_t format, uint32_t **pixe
    return buffer;
 }
 
+#ifdef CK_WITH_DMABUF
+#define CK_DMABUF_SENTINEL 0xff123456
+
+static void
+_ck_dmabuf_created(void *data, struct zwp_linux_buffer_params_v1 *params CK_UNUSED,
+                   struct wl_buffer *buffer)
+{
+   Ck *ck = data;
+
+   ck->dmabuf_created = buffer;
+}
+
+static void
+_ck_dmabuf_failed(void *data, struct zwp_linux_buffer_params_v1 *params CK_UNUSED)
+{
+   Ck *ck = data;
+
+   ck->dmabuf_failed = 1;
+}
+
+static const struct zwp_linux_buffer_params_v1_listener _ck_dmabuf_params_listener =
+{
+   _ck_dmabuf_created, _ck_dmabuf_failed
+};
+
+/* The one gbm device of the process, shared by every capturer in it, on the
+ * first render node there is. */
+static struct gbm_device *_ck_gbm_device;
+
+static inline struct gbm_device *
+_ck_gbm_open(void)
+{
+   char path[32];
+   int i, fd;
+
+   if (_ck_gbm_device) return _ck_gbm_device;
+   for (i = 128; i < 136; i++)
+     {
+        snprintf(path, sizeof(path), "/dev/dri/renderD%d", i);
+        fd = open(path, O_RDWR | O_CLOEXEC);
+        if (fd < 0) continue;
+        _ck_gbm_device = gbm_create_device(fd);
+        if (_ck_gbm_device) return _ck_gbm_device;
+        close(fd);
+     }
+   return NULL;
+}
+
+/* Closes the device ck_dmabuf_frames_enable() opened and its render node, when
+ * the capturers are done with it. */
+static inline void
+ck_dmabuf_fini(void)
+{
+   int fd;
+
+   if (!_ck_gbm_device) return;
+   fd = gbm_device_get_fd(_ck_gbm_device);
+   gbm_device_destroy(_ck_gbm_device);
+   close(fd);
+   _ck_gbm_device = NULL;
+}
+
+/* E sets dmabuf up only once it is running, which can be after we connect:
+ * round trips until it is there. */
+static inline int
+_ck_dmabuf_wait(Ck *ck)
+{
+   double end = tk_now() + tk_wait_seconds();
+
+   while (tk_global_version(ck->tk, "zwp_linux_dmabuf_v1") < 3)
+     {
+        if (tk_now() > end) return 0;
+        tk_sync(ck->tk);
+     }
+   return 1;
+}
+
+/* Makes the frames dmabufs: from now on ck_frame_begin() and ck_frame_buffer()
+ * give them a linear XRGB8888 dmabuf, allocated with gbm on a render node, in
+ * place of a shm buffer; the session has to offer that pair. Skips the test
+ * (exit 77) when there is no render node. Needs zwp_linux_dmabuf_v1 in the
+ * compositor. The device stays until ck_dmabuf_fini(). */
+static inline void
+ck_dmabuf_frames_enable(Ck *ck)
+{
+   if (!ck->gbm)
+     {
+        if (!_ck_dmabuf_wait(ck)) tk_fail(ck->tk, "no zwp_linux_dmabuf_v1");
+        ck->gbm = _ck_gbm_open();
+        if (!ck->gbm)
+          {
+             printf("capturekit: skipped, no gbm device\n");
+             exit(77);
+          }
+        ck->dmabuf = tk_bind(ck->tk, &zwp_linux_dmabuf_v1_interface, 3);
+     }
+   ck->dmabuf_frames = 1;
+}
+
+/* Fails the test unless the session offers XRGB8888 with the linear modifier,
+ * which is what ck_dmabuf_buffer() allocates. A session that has not had its
+ * first done has offered nothing yet: a test that makes a frame then does it
+ * on purpose, and is not checked. */
+static inline void
+_ck_dmabuf_offered_check(const Ck *ck, const Ck_Session *s)
+{
+   int i;
+
+   if (!s->done) return;
+   if (!s->has_dmabuf_device)
+     tk_fail(ck->tk, "dmabuf frames: the session (%dx%d, %d dones, stopped %d) sent no "
+             "dmabuf_device", s->w, s->h, s->done, s->stopped);
+   for (i = 0; i < s->dmabuf_count; i++)
+     if ((s->dmabuf[i].format == GBM_FORMAT_XRGB8888) && (!s->dmabuf[i].modifier)) return;
+   tk_fail(ck->tk, "dmabuf frames: the session offers no linear XRGB8888 dmabuf_format (%d pairs)",
+           s->dmabuf_count);
+}
+
+/* A dmabuf of the size of f, every pixel the sentinel, and its wl_buffer, with
+ * what pixels will hold of it: the sentinel until the frame is ready. */
+static inline struct wl_buffer *
+ck_dmabuf_buffer(Ck *ck, Ck_Frame *f)
+{
+   struct zwp_linux_buffer_params_v1 *params;
+   uint32_t stride = 0;
+   uint64_t modifier;
+   void *map, *map_data = NULL;
+   int x, y, fd;
+
+   if (!ck->gbm) tk_fail(ck->tk, "dmabuf frames not enabled");
+   f->bo = gbm_bo_create(ck->gbm, f->w, f->h, GBM_FORMAT_XRGB8888,
+                         GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING);
+   if (!f->bo) tk_fail(ck->tk, "cannot allocate a %dx%d dmabuf", f->w, f->h);
+   map = gbm_bo_map(f->bo, 0, 0, f->w, f->h, GBM_BO_TRANSFER_WRITE, &stride, &map_data);
+   if (!map) tk_fail(ck->tk, "cannot map a dmabuf");
+   for (y = 0; y < f->h; y++)
+     for (x = 0; x < f->w; x++)
+       ((uint32_t *)((unsigned char *)map + (y * stride)))[x] = CK_DMABUF_SENTINEL;
+   gbm_bo_unmap(f->bo, map_data);
+   f->pixels = malloc((size_t)f->stride * f->h);
+   if (!f->pixels) tk_fail(ck->tk, "out of memory");
+   for (x = 0; x < (f->w * f->h); x++) f->pixels[x] = CK_DMABUF_SENTINEL;
+
+   fd = gbm_bo_get_fd(f->bo);
+   /* gbm does not know the layout of a bo it was told to make linear: E offers
+    * the linear modifier, which is what the bo is. */
+   modifier = 0;
+   params = zwp_linux_dmabuf_v1_create_params(ck->dmabuf);
+   zwp_linux_buffer_params_v1_add_listener(params, &_ck_dmabuf_params_listener, ck);
+   zwp_linux_buffer_params_v1_add(params, fd, 0, 0, gbm_bo_get_stride(f->bo),
+                                  modifier >> 32, modifier & 0xffffffff);
+   ck->dmabuf_created = NULL;
+   ck->dmabuf_failed = 0;
+   zwp_linux_buffer_params_v1_create(params, f->w, f->h, GBM_FORMAT_XRGB8888, 0);
+   tk_sync(ck->tk);
+   zwp_linux_buffer_params_v1_destroy(params);
+   close(fd);
+   if (!ck->dmabuf_created) tk_fail(ck->tk, "E refused a %dx%d dmabuf", f->w, f->h);
+   return ck->dmabuf_created;
+}
+
+/* Copies the dmabuf of a frame to its pixels. A window frame is opaque and the
+ * X byte of the dmabuf is no value, so it is set here: what is compared is
+ * the colour. */
+static inline void
+_ck_dmabuf_read(Ck *ck, Ck_Frame *f)
+{
+   uint32_t stride = 0;
+   void *map, *map_data = NULL;
+   int x, y;
+
+   map = gbm_bo_map(f->bo, 0, 0, f->w, f->h, GBM_BO_TRANSFER_READ, &stride, &map_data);
+   if (!map) tk_fail(ck->tk, "cannot map the captured dmabuf");
+   for (y = 0; y < f->h; y++)
+     for (x = 0; x < f->w; x++)
+       f->pixels[(y * f->w) + x] =
+         ((uint32_t *)((unsigned char *)map + (y * stride)))[x] | 0xff000000;
+   gbm_bo_unmap(f->bo, map_data);
+}
+#endif
+
+/* The buffer of a frame of s, of f->w by f->h, which gets f->stride and
+ * f->pixels: shared memory of this format, or, when the frames are made
+ * dmabufs, a dmabuf, which is always XRGB8888 and linear: format is ignored. */
+static inline struct wl_buffer *
+ck_frame_buffer(Ck *ck, const Ck_Session *s, Ck_Frame *f, uint32_t format)
+{
+   f->stride = f->w * 4;
+#ifdef CK_WITH_DMABUF
+   if (ck->dmabuf_frames)
+     {
+        _ck_dmabuf_offered_check(ck, s);
+        return ck_dmabuf_buffer(ck, f);
+     }
+#else
+   (void)s;
+#endif
+   return ck_shm_buffer(ck, f->w, f->h, f->stride, format, &f->pixels, NULL);
+}
+
 /* Makes a frame of the session with this buffer, of the size, stride and
  * pixels already in f, attaches the buffer, damages count rectangles of it,
  * each as x, y, w, h, and captures. Does not wait. */
@@ -522,13 +751,12 @@ ck_frame_begin(Ck *ck, Ck_Session *s, Ck_Frame *f, uint32_t format)
    memset(f, 0, sizeof(*f));
    f->w = s->w;
    f->h = s->h;
-   f->stride = s->w * 4;
-   ck_frame_begin_buffer(s, f, ck_shm_buffer(ck, f->w, f->h, f->stride, format, &f->pixels, NULL));
+   ck_frame_begin_buffer(s, f, ck_frame_buffer(ck, s, f, format));
 }
 
-/* Until the frame is ready or has failed. */
+/* Until the frame is ready or has failed; a dmabuf is not read. */
 static inline void
-ck_frame_wait(Ck *ck, Ck_Frame *f)
+ck_frame_wait_done(Ck *ck, Ck_Frame *f)
 {
    double end = tk_now() + tk_wait_seconds();
 
@@ -541,11 +769,31 @@ ck_frame_wait(Ck *ck, Ck_Frame *f)
      }
 }
 
+/* Until the frame is ready or has failed, and its pixels are those of the
+ * buffer. */
+static inline void
+ck_frame_wait(Ck *ck, Ck_Frame *f)
+{
+   ck_frame_wait_done(ck, f);
+#ifdef CK_WITH_DMABUF
+   if ((f->ready) && (f->bo)) _ck_dmabuf_read(ck, f);
+#endif
+}
+
 static inline void
 ck_frame_end(Ck_Frame *f)
 {
    ext_image_copy_capture_frame_v1_destroy(f->frame);
    wl_buffer_destroy(f->buffer);
+#ifdef CK_WITH_DMABUF
+   if (f->bo)
+     {
+        gbm_bo_destroy(f->bo);
+        free(f->pixels);
+        f->bo = NULL;
+     }
+   else
+#endif
    munmap(f->pixels, (size_t)f->stride * f->h);
    f->frame = NULL;
    f->buffer = NULL;
@@ -556,6 +804,44 @@ static inline uint32_t
 ck_pixel(const Ck_Frame *f, int x, int y)
 {
    return f->pixels[(y * (f->stride / 4)) + x];
+}
+
+/* A frame drawn by the GPU is not bit exact: the Evas GL shaders dither what
+ * they draw (SHADER_FLAG_DITHER, on by default), and the threshold of one pixel
+ * in four is 0, so that pixel gets one more than the colour it was given
+ * wherever the GPU's own float of the texel comes out a little over it. Measured
+ * on a 1:1 copy: only +1, only in that pixel of each 2x2 block, about nine in
+ * ten of its pixels, in the frame of a shared memory session and in that of a
+ * dmabuf one alike; with the dither removed from the shaders both are exact,
+ * and the software canvas is exact. */
+#define CK_CHANNEL_SLACK 1
+
+/* Whether the colours differ by more than the slack in a channel; the X byte
+ * is no value and is not compared. */
+static inline int
+ck_pixel_differs(uint32_t got, uint32_t want)
+{
+   int shift;
+
+   for (shift = 0; shift < 24; shift += 8)
+     {
+        int a = (got >> shift) & 0xff, b = (want >> shift) & 0xff;
+
+        if (((a > b) ? (a - b) : (b - a)) > CK_CHANNEL_SLACK) return 1;
+     }
+   return 0;
+}
+
+/* Whether got is the colour wanted of a frame of this capturer: the same value
+ * for shared memory frames, within the slack for the ones the GPU draws into a
+ * dmabuf. */
+static inline int
+ck_pixel_is(const Ck *ck CK_UNUSED, uint32_t got, uint32_t want)
+{
+#ifdef CK_WITH_DMABUF
+   if (ck->dmabuf_frames) return !ck_pixel_differs(got, want);
+#endif
+   return got == want;
 }
 
 /* A cursor session as the compositor told of it. */

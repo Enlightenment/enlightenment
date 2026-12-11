@@ -18,7 +18,7 @@
 
 /* Alpha is the top byte of all four formats, and the colour is black. */
 static uint32_t
-_fill(int x, void *data __attribute__((unused)))
+_fill(int x, int y __attribute__((unused)), void *data __attribute__((unused)))
 {
    return (x < (BUFFER_W / 2)) ? 0 : BLACK;
 }

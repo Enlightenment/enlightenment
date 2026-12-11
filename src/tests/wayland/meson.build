@@ -248,6 +248,15 @@ foreach t: wl_protocol_tests
 endforeach
 
 dep_gbm = dependency('gbm', required: false)
+# The modifier case of wl-capture-dmabuf allocates with the modifiers it is
+# offered, which needs gbm_bo_create_with_modifiers2 (Mesa 21.3) and
+# gbm_bo_get_fd_for_plane (Mesa 21.1); the other dmabuf tests do not.
+capture_dmabuf_args = []
+if dep_gbm.found() and cc.has_function('gbm_bo_create_with_modifiers2',
+                                       prefix: '#include <gbm.h>', dependencies: dep_gbm) and \
+   cc.has_function('gbm_bo_get_fd_for_plane', prefix: '#include <gbm.h>', dependencies: dep_gbm)
+  capture_dmabuf_args = ['-DCK_GBM_MODIFIERS']
+endif
 # A capture offers dmabuf buffers only when E is built with an EFL that can
 # render a canvas into a dmabuf: the tests of the ones it offers are not run
 # without that.
@@ -269,10 +278,16 @@ if dep_gbm.found()
       timeout: 120,
     )
   endforeach
+  # The capture tests of dmabuf frames, here and below, need that and a source
+  # the GPU draws, which is the headless GL backend of the gl suite alone: the
+  # default suite runs the program of wl-capture-dmabuf in its software mode,
+  # to see that none is offered.
+  window_dmabuf_args = capture_dmabuf_offered ? ['-DCK_CAPTURE_DMABUF'] : []
   test('wl-capture-window-dmabuf',
     run_gl,
     args: [executable('test_wl_capture_window_dmabuf',
       ['test_capture_window_dmabuf.c', tk_src, test_proto_src],
+      c_args: window_dmabuf_args,
       dependencies: [dependency('wayland-client'), dep_gbm],
     )],
     env: gl_env,
@@ -284,9 +299,32 @@ if dep_gbm.found()
   # on the default suite, where nothing does, it offers none.
   capture_dmabuf_exe = executable('test_wl_capture_dmabuf',
     ['test_capture_dmabuf.c', tk_src, test_proto_src],
+    c_args: capture_dmabuf_args,
     dependencies: [dependency('wayland-client'), dep_gbm],
   )
   if capture_dmabuf_offered
+    # The window tests of the default suite again, with the buffers of the frames
+    # dmabufs of the capturer's, which the GPU draws into: the same colours, in
+    # the slack of the dither.
+    gl_env_frames = environment()
+    gl_env_frames.set('E_TEST_COMPOSITOR', e_test_compositor)
+    gl_env_frames.set('E_TEST_GL_OFFSCREEN', gl_offscreen)
+    gl_env_frames.set('E_TEST_CAPTURE_DMABUF', '1')
+    foreach t: [['capture-window', 'test_capture_window.c'],
+                ['capture-window-tree', 'test_capture_window_tree.c']]
+      test('wl-' + t[0] + '-dmabuf-frames',
+        run_gl,
+        args: [executable('test_wl_' + t[0].underscorify() + '_dmabuf_frames',
+          [t[1], tk_src, test_proto_src],
+          c_args: ['-DCK_WITH_DMABUF'],
+          dependencies: [dependency('wayland-client'), dep_gbm],
+        )],
+        env: gl_env_frames,
+        suite: 'gl',
+        is_parallel: false,
+        timeout: 120,
+      )
+    endforeach
     test('wl-capture-dmabuf',
       run_gl,
       args: [capture_dmabuf_exe],

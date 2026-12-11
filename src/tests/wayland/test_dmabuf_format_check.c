@@ -92,7 +92,8 @@ _create(Check *c, uint32_t format, uint64_t modifier)
 }
 
 static uint32_t
-_black(int x __attribute__((unused)), void *data __attribute__((unused)))
+_black(int x __attribute__((unused)), int y __attribute__((unused)),
+       void *data __attribute__((unused)))
 {
    return 0xff000000;
 }

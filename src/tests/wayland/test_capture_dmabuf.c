@@ -256,30 +256,6 @@ _dframe_ready(Client *c, Dframe *d, const char *what)
      tk_fail(c->tk, "%s: the frame failed with reason %u", what, d->f.reason);
 }
 
-/* A frame drawn by the GPU is not bit exact: the Evas GL shaders dither what
- * they draw (SHADER_FLAG_DITHER, on by default), and the threshold of one pixel
- * in four is 0, so that pixel gets one more than the colour it was given
- * wherever the GPU's own float of the texel comes out a little over it. Measured
- * on a 1:1 copy: only +1, only in that pixel of each 2x2 block, about nine in
- * ten of its pixels, in the frame of a shared memory session and in that of a
- * dmabuf one alike; with the dither removed from the shaders both are exact,
- * and the software canvas is exact. */
-#define CHANNEL_SLACK 1
-
-static int
-_pixel_differs(uint32_t got, uint32_t want)
-{
-   int shift;
-
-   for (shift = 0; shift < 24; shift += 8)
-     {
-        int a = (got >> shift) & 0xff, b = (want >> shift) & 0xff;
-
-        if (((a > b) ? (a - b) : (b - a)) > CHANNEL_SLACK) return 1;
-     }
-   return 0;
-}
-
 /* Every pixel of got, of stride pixels a row, is that of the window, but for
  * the X byte, which is not a value. */
 static void
@@ -289,7 +265,7 @@ _image_expect(Tk *tk, const uint32_t *got, int stride, const Win *win, const cha
 
    for (y = 0; y < win->h; y++)
      for (x = 0; x < win->w; x++)
-       if (_pixel_differs(got[(y * stride) + x], win->img[(y * win->w) + x]) && (!wrong++))
+       if (ck_pixel_differs(got[(y * stride) + x], win->img[(y * win->w) + x]) && (!wrong++))
          {
             first_x = x;
             first_y = y;
@@ -434,6 +410,125 @@ _content(Client *c, Ck_Session *s, Win *win)
         gbm_bo_destroy(bos[i]);
      }
 }
+
+#ifdef CK_GBM_MODIFIERS
+/* A dmabuf of a modifier other than linear, with the planes, offsets and
+ * strides gbm gave it, declared as gbm says it is. NULL when gbm cannot make
+ * one of that modifier here. */
+static struct wl_buffer *
+_dbuf_modifier_new(Client *c, struct gbm_bo **bo_out, int w, int h, uint64_t modifier)
+{
+   struct zwp_linux_buffer_params_v1 *params;
+   struct gbm_bo *bo;
+   uint64_t real;
+   int i, planes;
+
+   bo = gbm_bo_create_with_modifiers2(_gbm, w, h, GBM_FORMAT_XRGB8888, &modifier, 1,
+                                      GBM_BO_USE_RENDERING);
+   if (!bo) return NULL;
+   real = gbm_bo_get_modifier(bo);
+   planes = gbm_bo_get_plane_count(bo);
+   params = zwp_linux_dmabuf_v1_create_params(c->dmabuf);
+   zwp_linux_buffer_params_v1_add_listener(params, &_params_listener, &c->ctx);
+   for (i = 0; i < planes; i++)
+     {
+        int fd = gbm_bo_get_fd_for_plane(bo, i);
+
+        zwp_linux_buffer_params_v1_add(params, fd, i, gbm_bo_get_offset(bo, i),
+                                       gbm_bo_get_stride_for_plane(bo, i), real >> 32,
+                                       real & 0xffffffff);
+        close(fd);
+     }
+   c->ctx.buffer = NULL;
+   c->ctx.failed = 0;
+   zwp_linux_buffer_params_v1_create(params, w, h, GBM_FORMAT_XRGB8888, 0);
+   tk_sync(c->tk);
+   zwp_linux_buffer_params_v1_destroy(params);
+   if (!c->ctx.buffer)
+     tk_fail(c->tk, "E refused a %dx%d XRGB8888 dmabuf of modifier %#llx (%d planes)", w, h,
+             (unsigned long long)real, planes);
+   *bo_out = bo;
+   return c->ctx.buffer;
+}
+
+/* Every modifier of XRGB8888 the session offers besides linear, which is
+ * what gbm can make here: a frame into a buffer of it, a change of the window
+ * and a second frame into the same buffer, each compared whole as it is read
+ * back by gbm, which detiles. A modifier gbm cannot make is left out, and the
+ * output says which were tested. */
+static void
+_modifiers(Client *c, Ck_Session *s, Win *win)
+{
+   int i, j, offered = 0, tested = 0;
+   Rect part = { 20, 10, 40, 30 }, all = { 0, 0, win->w, win->h };
+
+   for (i = 0; i < s->dmabuf_count; i++)
+     printf(PROG ": XRGB8888 modifier %#llx advertised\n",
+            (unsigned long long)s->dmabuf[i].modifier);
+
+   for (i = 0; i < s->dmabuf_count; i++)
+     {
+        uint64_t modifier = s->dmabuf[i].modifier;
+        struct wl_buffer *buffer;
+        struct gbm_bo *bo;
+        char what[96];
+        Dframe d;
+        int again = 0;
+
+        for (j = 0; j < i; j++)
+          if (s->dmabuf[j].modifier == modifier) again = 1;
+        if ((again) || (modifier == MODIFIER_LINEAR)) continue;
+        offered++;
+        buffer = _dbuf_modifier_new(c, &bo, s->w, s->h, modifier);
+        if (!buffer)
+          {
+             printf(PROG ": modifier %#llx offered, not tested: gbm cannot allocate it\n",
+                    (unsigned long long)modifier);
+             continue;
+          }
+        snprintf(what, sizeof(what), "modifier %#llx", (unsigned long long)modifier);
+        /* A frame waits for a change of the window. */
+        _win_change(win, all, 50 + i);
+        tk_settle(c->tk);
+        _dframe_begin(c, s, &d, buffer, bo);
+        _dframe_ready(c, &d, what);
+        _dframe_expect(c, &d, win, what);
+        _dframe_end(&d, 1);
+        _win_change(win, part, 70 + i);
+        tk_settle(c->tk);
+        snprintf(what, sizeof(what), "modifier %#llx, partial change",
+                 (unsigned long long)modifier);
+        _dframe_begin_damaged(c, s, &d, buffer, bo, NULL, 0);
+        _dframe_ready(c, &d, what);
+        _dframe_expect(c, &d, win, what);
+        _dframe_end(&d, 0);
+        printf(PROG ": modifier %#llx tested: whole frame and a partial change right\n",
+               (unsigned long long)modifier);
+        tested++;
+     }
+   printf(PROG ": %d modifiers besides linear offered, %d tested\n", offered, tested);
+   if ((offered) && (!tested))
+     {
+        char list[512] = "";
+        size_t len = 0;
+
+        for (i = 0; i < s->dmabuf_count; i++)
+          if ((s->dmabuf[i].modifier != MODIFIER_LINEAR) && (len < (sizeof(list) - 24)))
+            len += snprintf(list + len, sizeof(list) - len, " %#llx",
+                            (unsigned long long)s->dmabuf[i].modifier);
+        tk_fail(c->tk, "E offers %d modifiers of XRGB8888 besides linear and gbm can make a "
+                "buffer of none of them, so nobody can use them:%s", offered, list);
+     }
+}
+
+#else
+static void
+_modifiers(Client *c CK_UNUSED, Ck_Session *s CK_UNUSED, Win *win CK_UNUSED)
+{
+   printf(PROG ": the modifier case was not built: gbm has no gbm_bo_create_with_modifiers2 or "
+          "gbm_bo_get_fd_for_plane\n");
+}
+#endif
 
 /* What was not offered fails the frame with buffer_constraints, and the
  * connection and the next frame are fine. */
@@ -641,6 +736,78 @@ _two_sessions(Client *c, Win *win)
    ext_image_copy_capture_session_v1_destroy(dmabuf_session.session);
 }
 
+/* A session of a source that draws no dmabuf, here the images of the cursor,
+ * which offers none: a dmabuf given to it is answered with buffer_constraints
+ * at once, as E has nothing to draw into it. */
+static void
+_none_offered(Client *c, Win *win)
+{
+   Ck_Cursor cursor;
+   Ck_Session s;
+   struct wl_seat *seat = tk_bind(c->tk, &wl_seat_interface, 1);
+   struct wl_buffer *buffer;
+   struct gbm_bo *bo;
+   Dframe d;
+
+   if (!seat) tk_fail(c->tk, "no wl_seat");
+   ck_cursor_toplevel(&c->ck, &cursor, ck_list_wait(&c->list, APP_ID)->handle,
+                      wl_seat_get_pointer(seat));
+   ck_cursor_session(&cursor, &s);
+   tk_sync(c->tk);
+   if (s.has_dmabuf_device || s.dmabuf_count)
+     tk_fail(c->tk, "none offered: the cursor session offers a dmabuf");
+   buffer = _dbuf_new(c, &bo, win->w, win->h, GBM_FORMAT_XRGB8888, MODIFIER_LINEAR);
+   _dframe_begin(c, &s, &d, buffer, bo);
+   _dframe_failed_expect(c, &d, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS,
+                         "none offered");
+   _dframe_end(&d, 0);
+   ext_image_copy_capture_session_v1_destroy(s.session);
+   ext_image_copy_capture_cursor_session_v1_destroy(cursor.session);
+}
+
+/* A buffer whose descriptor is no dmabuf: the answer is not what is tested, but
+ * that E survives it and still draws the next good frame. */
+static void
+_not_a_dmabuf(Client *c, Ck_Session *s, Win *win)
+{
+   struct zwp_linux_buffer_params_v1 *params;
+   const int32_t all[1][4] = { { 0, 0, win->w, win->h } };
+   uint32_t stride = win->w * 4;
+   Ck_Frame f;
+   int fd;
+
+   fd = memfd_create("ck-not-a-dmabuf", MFD_CLOEXEC);
+   if ((fd < 0) || (ftruncate(fd, (off_t)stride * win->h) < 0))
+     tk_fail(c->tk, "cannot make a memfd");
+   params = zwp_linux_dmabuf_v1_create_params(c->dmabuf);
+   zwp_linux_buffer_params_v1_add_listener(params, &_params_listener, &c->ctx);
+   zwp_linux_buffer_params_v1_add(params, fd, 0, 0, stride, MODIFIER_LINEAR >> 32,
+                                  MODIFIER_LINEAR & 0xffffffff);
+   c->ctx.buffer = NULL;
+   c->ctx.failed = 0;
+   zwp_linux_buffer_params_v1_create(params, win->w, win->h, GBM_FORMAT_XRGB8888, 0);
+   tk_sync(c->tk);
+   zwp_linux_buffer_params_v1_destroy(params);
+   close(fd);
+   if (c->ctx.buffer)
+     {
+        memset(&f, 0, sizeof(f));
+        f.w = win->w;
+        f.h = win->h;
+        ck_frame_begin_damaged(s, &f, c->ctx.buffer, all, 1);
+        tk_sync(c->tk);
+        ck_frame_wait(&c->ck, &f);
+        if (f.ready) tk_fail(c->tk, "not a dmabuf: the frame is ready");
+        printf(PROG ": not a dmabuf: the frame failed with reason %u\n", f.reason);
+        ext_image_copy_capture_frame_v1_destroy(f.frame);
+        wl_buffer_destroy(c->ctx.buffer);
+     }
+   else printf(PROG ": not a dmabuf: linux-dmabuf refused it\n");
+   _win_change(win, _changes[4], 90);
+   tk_settle(c->tk);
+   _capture_expect(c, s, win, "after a buffer that is no dmabuf");
+}
+
 /* The window goes with an imported target cached and a frame waiting: the
  * canvas goes before the buffers of the capturer do. The session stops, a
  * frame after fails as stopped, and the other window is still captured. */
@@ -722,7 +889,10 @@ main(int argc, char **argv)
    _session_open(&c, &s, APP_ID);
    _constraints(&c, &s);
    _content(&c, &s, &win);
+   _modifiers(&c, &s, &win);
    _wrong(&c, &s, &win);
+   _not_a_dmabuf(&c, &s, &win);
+   _none_offered(&c, &win);
    _buffer_destroyed(&c, &s, &win);
    _client_gone(&c, &s, &win);
    _resize(&c, &s, &win);

@@ -242,7 +242,7 @@ _expect(Env *env, const Ck_Frame *f, int x, int y, uint32_t want, const char *wh
 {
    uint32_t got = ck_pixel(f, x, y);
 
-   if (got != want)
+   if (!ck_pixel_is(&env->ck, got, want))
      tk_fail(env->tk, "%s: %#x at %d,%d, wanted %#x", what, got, x, y, want);
 }
 
@@ -869,5 +869,8 @@ main(void)
    _callback_iconified(&env);
    printf(PROG ": ok\n");
    tk_disconnect(env.tk);
+#ifdef CK_WITH_DMABUF
+   ck_dmabuf_fini();
+#endif
    return 0;
 }
