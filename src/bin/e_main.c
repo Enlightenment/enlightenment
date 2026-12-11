@@ -1385,6 +1385,14 @@ _e_main_cb_x_fatal(void *data EINA_UNUSED)
         exit(122); // like watchdog - restart but due to bad things
      }
    L("X I/O Error - fatal. Exiting.");
+   e_chrumbs_leave_printf(_("Previous X11 fatal error."),
+                          _("You previous login session was terminated<br>"
+                            "prematurely because the X Server itself crashed<br>"
+                            "or was killed off, preventing Enlightenment from<br>"
+                            "restarting or recovering. You may want to<br>"
+                            "investigate your X11 logs or other system logs<br>"
+                            "to find out why this may have happend, but it was<br>"
+                            "not due to Enlightenment crashing."));
    exit(101);
 }
 
