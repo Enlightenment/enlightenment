@@ -67,8 +67,8 @@ _client_open(Client *c, int with_tester)
    c->ctx.tk = c->tk;
    if (with_tester)
      {
-        c->ctx.tester = tk_bind(c->tk, &wl_test_interface, 25);
-        if (!c->ctx.tester) tk_fail(c->tk, "no wl_test version 25");
+        c->ctx.tester = tk_bind(c->tk, &wl_test_interface, 28);
+        if (!c->ctx.tester) tk_fail(c->tk, "no wl_test version 28");
         wl_test_add_listener(c->ctx.tester, &_tester_listener, &c->ctx);
         wl_test_pointer_hide(c->ctx.tester);
      }
@@ -314,6 +314,44 @@ _capture_expect(Client *c, Ck_Session *s, const Win *win, const char *what)
    _dframe_end(&d, 0);
 }
 
+/* The device and the modifiers a session offers are those of a capture canvas,
+ * which E asks for itself, and not of the main canvas: on a device (wl_drm) the
+ * main canvas cannot be asked. On the headless backend both are on the same
+ * node and draw the same, so this cannot tell which of the two E asked: it
+ * holds the offer to what a canvas made beside the main one reports. */
+static void
+_offer_is_capture_canvas(Client *c, const Ck_Session *s)
+{
+   Ctx *ctx = &c->ctx;
+   int i, j;
+
+   ctx->probe_answered = 0;
+   wl_test_get_capture_dmabuf_probe(ctx->tester);
+   tk_sync(c->tk);
+   if (!ctx->probe_answered) tk_fail(c->tk, "no answer to get_capture_dmabuf_probe");
+   if (!ctx->probe_count) tk_fail(c->tk, "the capture canvas offers no modifier");
+   if (makedev(ctx->probe_major, ctx->probe_minor) != s->dmabuf_device)
+     tk_fail(c->tk, "offer: device %u:%u, a capture canvas draws on %u:%u",
+             major(s->dmabuf_device), minor(s->dmabuf_device), ctx->probe_major,
+             ctx->probe_minor);
+   for (i = 0; i < s->dmabuf_count; i++)
+     {
+        for (j = 0; j < (int)ctx->probe_count; j++)
+          if (ctx->probe_modifiers[j] == s->dmabuf[i].modifier) break;
+        if (j == (int)ctx->probe_count)
+          tk_fail(c->tk, "offer: modifier %#llx is not one of the capture canvas",
+                  (unsigned long long)s->dmabuf[i].modifier);
+     }
+   for (j = 0; j < (int)ctx->probe_count; j++)
+     {
+        for (i = 0; i < s->dmabuf_count; i++)
+          if (s->dmabuf[i].modifier == ctx->probe_modifiers[j]) break;
+        if (i == s->dmabuf_count)
+          tk_fail(c->tk, "offer: modifier %#llx of the capture canvas is not offered",
+                  (unsigned long long)ctx->probe_modifiers[j]);
+     }
+}
+
 static void
 _constraints(Client *c, Ck_Session *s)
 {
@@ -345,6 +383,7 @@ _constraints(Client *c, Ck_Session *s)
      }
    if ((!xrgb) || (!linear)) tk_fail(c->tk, "constraints: XRGB8888 linear is not offered");
    if (s->done != 1) tk_fail(c->tk, "constraints: %d dones, wanted 1", s->done);
+   _offer_is_capture_canvas(c, s);
 }
 
 /* The parts of the window that change, one after the other: corners, a strip

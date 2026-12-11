@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="27">
+  <interface name="wl_test" version="28">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -813,6 +813,27 @@
         the canvas has no such buffers.
       </description>
       <arg name="count" type="uint"/>
+    </event>
+
+    <request name="get_capture_dmabuf_probe" since="28">
+      <description summary="ask what a capture canvas draws on">
+        Makes a canvas as a capture makes one beside the main canvas, asks
+        it for the render node it draws on and the modifiers it can draw an
+        XRGB8888 dmabuf with, and frees it. Answers with a
+        capture_dmabuf_probe event.
+      </description>
+    </request>
+
+    <event name="capture_dmabuf_probe" since="28">
+      <description summary="what a capture canvas draws on">
+        The device number of the render node of a capture canvas, as its
+        major and minor numbers, and the modifiers (uint64 each) it can draw
+        an XRGB8888 dmabuf with. Both are 0 and empty when no capture canvas
+        can be made or it cannot draw into a dmabuf.
+      </description>
+      <arg name="device_major" type="uint"/>
+      <arg name="device_minor" type="uint"/>
+      <arg name="modifiers" type="array"/>
     </event>
   </interface>
 </protocol>

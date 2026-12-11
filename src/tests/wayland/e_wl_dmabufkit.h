@@ -30,6 +30,10 @@ typedef struct
    int engine_answered;
    char engine[32];
    unsigned int engine_gl;
+   int probe_answered;
+   uint32_t probe_major, probe_minor;
+   unsigned int probe_count;
+   uint64_t probe_modifiers[64];
    /* Run once the request for the next buffer is under way. */
    void (*before_create)(void);
 } Ctx;
@@ -57,11 +61,26 @@ _engine(void *data, struct wl_test *t __attribute__((unused)),
    ctx->engine_answered = 1;
 }
 
+static inline void
+_capture_dmabuf_probe(void *data, struct wl_test *t __attribute__((unused)),
+                      uint32_t major, uint32_t minor, struct wl_array *modifiers)
+{
+   Ctx *ctx = data;
+   size_t count = modifiers->size / sizeof(uint64_t);
+
+   ctx->probe_major = major;
+   ctx->probe_minor = minor;
+   ctx->probe_count = count > 64 ? 64 : count;
+   memcpy(ctx->probe_modifiers, modifiers->data, ctx->probe_count * sizeof(uint64_t));
+   ctx->probe_answered = 1;
+}
+
 /* Only the requests this test sends are answered on its own wl_test. */
 static const struct wl_test_listener _tester_listener =
 {
    .pixel = _pixel,
-   .engine = _engine
+   .engine = _engine,
+   .capture_dmabuf_probe = _capture_dmabuf_probe
 };
 
 static inline void

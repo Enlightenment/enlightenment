@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/sysmacros.h>
 #include "wl-test-server-protocol.h"
 #include "../../tests/e_sys_probe.h"
 
@@ -1578,6 +1579,51 @@ _wl_test_cb_get_held_frames(struct wl_client *client EINA_UNUSED, struct wl_reso
    wl_test_send_held_frames(resource, e_comp_canvas_frame_holds_get());
 }
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* The node and the modifiers of XRGB8888 of a canvas made as a capture makes
+ * its own. EINA_FALSE, with modifiers left empty, when none can be made. */
+static Eina_Bool
+_wl_test_capture_dmabuf_probe(dev_t *device, struct wl_array *modifiers)
+{
+   Ecore_Evas *ee = e_comp_canvas_gl_offscreen_new(1, 1);
+   uint64_t *list = NULL, *out;
+   unsigned int count = 0;
+   Eina_Bool ok = EINA_FALSE;
+
+   if (!ee) return EINA_FALSE;
+   if (ecore_evas_gl_drm_node_get(ee, device) &&
+       ecore_evas_gl_drm_target_modifiers_get(ee, WL_TEST_DRM_XRGB8888, &list, &count))
+     {
+        out = wl_array_add(modifiers, count * sizeof(uint64_t));
+        if (out)
+          {
+             memcpy(out, list, count * sizeof(uint64_t));
+             ok = EINA_TRUE;
+          }
+        free(list);
+     }
+   ecore_evas_free(ee);
+   return ok;
+}
+#endif
+
+/* What a capture canvas draws on, and not the main canvas, which on a device is
+ * not asked. */
+static void
+_wl_test_cb_get_capture_dmabuf_probe(struct wl_client *client EINA_UNUSED,
+                                     struct wl_resource *resource)
+{
+   struct wl_array modifiers;
+   dev_t device = 0;
+
+   wl_array_init(&modifiers);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   if (!_wl_test_capture_dmabuf_probe(&device, &modifiers)) device = 0;
+#endif
+   wl_test_send_capture_dmabuf_probe(resource, major(device), minor(device), &modifiers);
+   wl_array_release(&modifiers);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1631,6 +1677,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_pointer_hide,
    _wl_test_cb_desk_count_set,
    _wl_test_cb_get_held_frames,
+   _wl_test_cb_get_capture_dmabuf_probe,
 };
 
 static void
@@ -1677,7 +1724,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 27,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 28,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
