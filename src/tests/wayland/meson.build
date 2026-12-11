@@ -281,7 +281,8 @@ if dep_gbm.found()
   # The capture tests of dmabuf frames, here and below, need that and a source
   # the GPU draws, which is the headless GL backend of the gl suite alone: the
   # default suite runs the program of wl-capture-dmabuf in its software mode,
-  # to see that none is offered.
+  # to see that none is offered, and the wl suite's reason is at the nested
+  # tests.
   window_dmabuf_args = capture_dmabuf_offered ? ['-DCK_CAPTURE_DMABUF'] : []
   test('wl-capture-window-dmabuf',
     run_gl,
@@ -467,6 +468,10 @@ foreach t: wl_protocol_tests
     timeout: 180,
   )
 endforeach
+# The capture tests of dmabuf frames (wl-capture-dmabuf, wl-capture-window-dmabuf and
+# the -dmabuf-frames variants) are not here: E offers dmabuf buffers only when its main
+# canvas is a GL offscreen one, which the canvas of the wl_wl backend is not, so there is
+# nothing for them to fill.
 foreach t, exe: dmabuf_exes
   test('wl-dmabuf-' + t.replace('_', '-') + '-nested',
     run_wl_nested,

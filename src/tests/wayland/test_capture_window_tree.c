@@ -392,10 +392,6 @@ _nested(Env *env)
    _win_del(&win);
 }
 
-/* A tree captured in a buffer whose rows are longer than its pixels, as a
- * capturer that aligns its rows has: what the software canvas draws in place
- * must leave the bytes after the pixels as they were, and the change of a
- * subsurface, told by the compositor alone, must reach the same buffer. */
 #define PADDING 0xa5
 #define PADDING_BYTES 32
 
@@ -415,6 +411,10 @@ _padded_expect(Env *env, const Ck_Frame *f, uint32_t sub_color, const char *what
                  what, i, y, rows[((size_t)y * f->stride) + i]);
 }
 
+/* A tree captured in a buffer whose rows are longer than its pixels, as a
+ * capturer that aligns its rows has: what the software canvas draws in place
+ * must leave the bytes after the pixels as they were, and the change of a
+ * subsurface, told by the compositor alone, must reach the same buffer. */
 static void
 _padded(Env *env)
 {

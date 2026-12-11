@@ -939,9 +939,9 @@ _abandon_iconified(Ck *owner)
 #define IN_PLACE_PADDING 0xa5
 #define IN_PLACE_CHANGES 7
 
-/* The memory of a buffer, which may not start at a pool's first byte or have
- * rows of w * 4 bytes (the kit's ck_shm_buffer() has neither), and the frame
- * of the kit that is made on it. */
+/* The memory of a buffer, which may not start at a pool's first byte (the
+ * kit's ck_shm_buffer() always does), and the frame of the kit that is made
+ * on it. */
 typedef struct
 {
    Ck_Frame f;
@@ -1201,6 +1201,8 @@ _in_place_truncated(Ck *owner)
    if ((iface != &wl_buffer_interface) || (code != WL_SHM_ERROR_INVALID_FD))
      tk_fail(tk, "truncated: error %d on %s, wanted invalid_fd on wl_buffer", code,
              iface ? iface->name : "nothing");
+   munmap(pixels, (size_t)W * H * 4);
+   close(fd);
    tk_disconnect(tk);
 
    other = tk_connect(PROG);
