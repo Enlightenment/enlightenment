@@ -22,9 +22,13 @@
  * draw again when the frame is asked for outside of the listener.
  *
  * A frame of the GL canvas is also drawn into the dmabuf of a capturer that
- * offers one, with no copy and no GL of E's. Only a GL offscreen main canvas
- * (the headless backend) offers dmabuf buffers; on any other canvas, and with
- * a software compositor, the frames are in shared memory. The source has a
+ * offers one, with no copy and no GL of E's. Only a main canvas that gives its
+ * frames (the headless backend, and the DRM device of wl_drm while it is not
+ * rotated) offers dmabuf buffers; on any other canvas, and with a software
+ * compositor, the frames are in shared memory. The frames of a device are in
+ * the layout of the scanout buffers, which need not be linear: the capture
+ * canvas imports them with the modifier they have, or none when the driver
+ * does not say. The source has a
  * capture canvas (e_comp_wl_capture_canvas.h) of the size of its zone with
  * one image on it, the dmabuf of the main canvas frame as a native surface
  * placed so that the zone fills the canvas, and the core renders that canvas
@@ -38,8 +42,8 @@
  * dmabuf frame, and when nobody asked for a frame for IMAGE_KEEP_SECONDS the
  * image, its hold and the canvas go.
  *
- * A canvas that gives neither (X11, wl_drm and wl_wl) is read through an
- * Evas snapshot object over the zone: the canvas draws it with what is below,
+ * A canvas that gives neither (X11, wl_wl, and wl_drm while it is rotated) is
+ * read through an Evas snapshot object over the zone: the canvas draws it with what is below,
  * and it holds that drawing. It is made when a frame is wanted, and kept
  * while sessions keep asking for frames: making it and deleting it each
  * repaint all of the zone of the live output. It goes once no frame was
@@ -104,6 +108,9 @@ typedef struct
    Eina_Bool changed;
    /* Decided at the first frame told of while a frame is wanted. */
    Output_Content content;
+   /* The rotation of the main canvas when content was decided: a device
+    * canvas gives frames only at 0. */
+   int content_rotation;
    /* The snapshot object, while there is one, and whether the canvas has
     * drawn it since it was made or moved: its image is only then valid. */
    Evas_Object *snapshot;
@@ -677,6 +684,12 @@ _e_comp_wl_capture_output_source_render_dmabuf(void *impl, E_Comp_Wl_Capture_Tar
    unsigned int i;
 
    if ((!os->zone) || (!os->canvas)) return E_COMP_WL_CAPTURE_RENDER_FAILED;
+   /* A rotated device canvas gives no frame, and none will come to be waited for. */
+   if (ecore_evas_rotation_get(e_comp->ee)) return E_COMP_WL_CAPTURE_RENDER_FAILED;
+   /* A canvas that gives no frames at rotation 0 never will: nothing to wait for. A
+    * decision made while rotated is made again by the next frame. */
+   if ((os->content == CONTENT_SNAPSHOT) && (!os->content_rotation))
+     return E_COMP_WL_CAPTURE_RENDER_FAILED;
    /* The main canvas can draw the new size before the source is told of it. The
     * frame waits, with no damage added: the zone differs from the size the
     * sessions were told, which only changes in the handler of the zone resize
@@ -727,9 +740,16 @@ _e_comp_wl_capture_output_source_frame_cb(void *data, const E_Comp_Canvas_Frame 
                                               &box : NULL);
         return;
      }
+   /* The canvas of a DRM device gives frames only while it is not rotated:
+    * what was decided is decided again when the rotation changes. */
+   if (os->content_rotation != ecore_evas_rotation_get(e_comp->ee))
+     os->content = CONTENT_UNDECIDED;
    if (os->content == CONTENT_UNDECIDED)
-     os->content = _e_comp_wl_capture_output_frame_has_content(frame) ?
-       CONTENT_FRAME : CONTENT_SNAPSHOT;
+     {
+        os->content_rotation = ecore_evas_rotation_get(e_comp->ee);
+        os->content = _e_comp_wl_capture_output_frame_has_content(frame) ?
+          CONTENT_FRAME : CONTENT_SNAPSHOT;
+     }
    if (os->content == CONTENT_SNAPSHOT)
      {
         if (!os->snapshot)

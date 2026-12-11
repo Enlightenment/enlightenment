@@ -4,12 +4,13 @@
  * e_comp_wl_capture_canvas_render() and by nothing else.
  *
  * With a GL main canvas it is a GL offscreen one. It is known to work beside
- * the headless backend only. Beside wl_wl none is made
- * (e_comp_wl_capture_canvas_new() returns NULL). Beside wl_drm none is made
- * either: the engine refuses an offscreen canvas next to a device canvas, as
- * the offscreen canvas documentation of EFL (Ecore_Evas.h) says. Beside wl_x11
- * the call is made and has not been tested. NULL means no capture canvas: the
- * frames of a window fail. A frame in shared memory is read from it with the GPU, and the last
+ * the headless backend, and is written for wl_drm, which EFL allows when the
+ * canvas is on the render node of the GPU of the card
+ * (e_comp_canvas_gl_offscreen_new() finds it) but which has not been run.
+ * Beside wl_wl none is made (e_comp_wl_capture_canvas_new() returns NULL).
+ * Beside wl_x11 the call is made and has not been tested. NULL means no
+ * capture canvas: the frames of a window fail. A frame in shared memory is
+ * read from it with the GPU, and the last
  * frame is kept held, so that a render with nothing to draw has something to
  * read. A frame in a dmabuf is drawn into the dmabuf of the capturer, with no
  * read back.
@@ -173,20 +174,61 @@ e_comp_wl_capture_canvas_resize(E_Comp_Wl_Capture_Canvas *canvas, int w, int h)
 }
 
 #ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
-EINTERN Eina_Bool
-e_comp_wl_capture_canvas_dmabuf_offer(E_Comp_Wl_Capture_Source *source)
+/* The most modifiers a capture canvas is asked for: as many as a client takes. */
+#define DMABUF_MODIFIERS_MAX 64
+
+/* What a capture canvas draws dmabufs on: the render node and the modifiers of
+ * XRGB8888, which a canvas of this process cannot change. Asked once, and the
+ * answer kept, a failure too, so that a source does not make a GL canvas to be asked. */
+static struct
+{
+   Eina_Bool tried, known;
+   dev_t device;
+   uint64_t modifiers[DMABUF_MODIFIERS_MAX];
+   unsigned int count;
+} _dmabuf_probe;
+
+/* Asks a canvas made as a capture makes its own, and not the main canvas: on a
+ * DRM device (wl_drm) that one is not an offscreen canvas, and the engine
+ * refuses to say what an offscreen canvas does of it. */
+static Eina_Bool
+_e_comp_wl_capture_canvas_dmabuf_probe(void)
 {
    uint64_t *modifiers = NULL;
    unsigned int count = 0;
+   Ecore_Evas *ee;
    dev_t device;
 
-   if ((!e_comp->gl) || (!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN)) ||
-       (!ecore_evas_gl_drm_node_get(e_comp->ee, &device)) ||
-       (!ecore_evas_gl_drm_target_modifiers_get(e_comp->ee, DMABUF_FORMAT_XRGB8888, &modifiers,
-                                                &count)))
-     return EINA_FALSE;
-   e_comp_wl_capture_source_dmabuf_set(source, device, modifiers, count);
+   if (_dmabuf_probe.tried) return _dmabuf_probe.known;
+   _dmabuf_probe.tried = EINA_TRUE;
+   ee = e_comp_canvas_gl_offscreen_new(1, 1);
+   if (!ee) return EINA_FALSE;
+   if ((!ecore_evas_gl_drm_node_get(ee, &device)) ||
+       (!ecore_evas_gl_drm_target_modifiers_get(ee, DMABUF_FORMAT_XRGB8888, &modifiers, &count)))
+     {
+        ecore_evas_free(ee);
+        return EINA_FALSE;
+     }
+   ecore_evas_free(ee);
+   if (count > DMABUF_MODIFIERS_MAX) count = DMABUF_MODIFIERS_MAX;
+   _dmabuf_probe.device = device;
+   memcpy(_dmabuf_probe.modifiers, modifiers, count * sizeof(uint64_t));
+   _dmabuf_probe.count = count;
+   _dmabuf_probe.known = EINA_TRUE;
    free(modifiers);
+   return EINA_TRUE;
+}
+
+EINTERN Eina_Bool
+e_comp_wl_capture_canvas_dmabuf_offer(E_Comp_Wl_Capture_Source *source)
+{
+   /* A device canvas that is rotated gives no frames to draw from: the shared
+    * memory frames of the snapshot are all it has. */
+   if ((!e_comp->gl) || (!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN)) ||
+       ecore_evas_rotation_get(e_comp->ee) || (!_e_comp_wl_capture_canvas_dmabuf_probe()))
+     return EINA_FALSE;
+   e_comp_wl_capture_source_dmabuf_set(source, _dmabuf_probe.device, _dmabuf_probe.modifiers,
+                                       _dmabuf_probe.count);
    return EINA_TRUE;
 }
 

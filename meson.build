@@ -333,6 +333,13 @@ if (cc.has_function('ecore_evas_gl_drm_offscreen_new',
                      dependencies: dep_ecore_evas)
     config_h.set('HAVE_ECORE_EVAS_GL_DRM_TARGET', '1')
   endif
+  # And the canvas of a DRM device (ecore_evas_gl_drm_new(), the wl_drm
+  # backend's) gives its frames like it, and has this one beside it.
+  if cc.has_function('ecore_evas_gl_drm_render_node_get',
+                     prefix: '#define EFL_BETA_API_SUPPORT\n#include <Ecore_Evas.h>',
+                     dependencies: dep_ecore_evas)
+    config_h.set('HAVE_ECORE_EVAS_GL_DRM_DEVICE_FRAMES', '1')
+  endif
 endif
 
 # A canvas of the buffer engine can render into memory the caller gives, which a

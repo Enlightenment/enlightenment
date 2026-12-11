@@ -10,12 +10,12 @@ typedef struct _E_Comp_Wl_Capture_Canvas E_Comp_Wl_Capture_Canvas;
  * e_comp_wl_capture_canvas_render() does.
  *
  * The GL one is only known to work beside the main canvas of the headless
- * wl_buffer backend, where both are on the same render node. NULL when a GL
- * canvas cannot be made beside the main one: no render node that can draw,
- * EFL without ecore_evas_gl_drm_offscreen_new(), or the wl_wl backend,
- * beside which one that is made draws nothing. On wl_drm, where the main
- * canvas is on a card node, nothing here looks for that node: it is
- * untried. w and h are at least 1. */
+ * wl_buffer backend, where both are on the same render node. Beside the DRM
+ * device of wl_drm it is made on the render node of the GPU of the card
+ * (e_comp_canvas_gl_offscreen_new()), which is untried. NULL when a GL canvas
+ * cannot be made beside the main one: no render node that can draw, EFL without
+ * ecore_evas_gl_drm_offscreen_new(), or the wl_wl backend, beside which one
+ * that is made draws nothing. w and h are at least 1. */
 EINTERN E_Comp_Wl_Capture_Canvas *e_comp_wl_capture_canvas_new(int w, int h);
 /* Objects made on the canvas are deleted before it is freed. */
 EINTERN void e_comp_wl_capture_canvas_free(E_Comp_Wl_Capture_Canvas *canvas);
@@ -34,12 +34,14 @@ EINTERN E_Comp_Wl_Capture_Render e_comp_wl_capture_canvas_render(E_Comp_Wl_Captu
                                                                  unsigned int count);
 
 #ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
-/* Has the sessions of source offer dmabuf buffers, when the main canvas is a GL
- * offscreen one (the headless backends): its device and modifiers are those of
- * a capture canvas, which is another GL offscreen canvas of the same process on
- * the same node, and which does not exist until a frame is wanted, after the
- * sessions have their constraints. Any other main canvas (wl_drm, wl_wl, wl_x11,
- * software) cannot be asked, EFL logs an error if it is, and offers none.
+/* Has the sessions of source offer dmabuf buffers, when the main canvas gives
+ * its frames (the headless backends, and the DRM device of wl_drm while it is
+ * not rotated): its device and modifiers are those of a capture canvas, which
+ * is another GL offscreen canvas of the same process on the same GPU, and
+ * which does not exist until a frame is wanted, after the sessions have their
+ * constraints. A probe canvas is made, once, to ask it: the main canvas of a
+ * DRM device cannot be asked. Any other main canvas (wl_wl, wl_x11, software)
+ * cannot be asked either, EFL logs an error if it is, and offers none.
  * Returns whether it offered them. */
 EINTERN Eina_Bool e_comp_wl_capture_canvas_dmabuf_offer(E_Comp_Wl_Capture_Source *source);
 /* The canvas of the GL one, for the source to tell the core of it with

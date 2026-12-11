@@ -1180,11 +1180,23 @@ static unsigned int _e_comp_canvas_gl_damage_count = 0;
 /* A frame the canvas drew was not told to the listeners, so what the next
  * one reports is relative to a frame they never saw: it is the whole canvas. */
 static Eina_Bool _e_comp_canvas_gl_lost = EINA_FALSE;
+/* The rotation of the canvas at the last render while listeners exist: it is
+ * updated at every one of them, and a change of it makes the next frame whole,
+ * as the listeners saw no frame at the new rotation. */
+static int _e_comp_canvas_gl_rotation = 0;
 
 static Eina_Bool
 _e_comp_canvas_gl_offscreen_is(void)
 {
    return !!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN);
+}
+
+/* A canvas of a DRM device gives no frames while it is rotated: what the
+ * listeners are told then is what Evas redrew, with no frame to read. */
+static Eina_Bool
+_e_comp_canvas_gl_frames_are_given(void)
+{
+   return _e_comp_canvas_gl_offscreen_is() && (!ecore_evas_rotation_get(e_comp->ee));
 }
 
 static void
@@ -1360,6 +1372,18 @@ _e_comp_canvas_frame_render_post(void *data EINA_UNUSED, Evas *e EINA_UNUSED, vo
 #ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
    if (_e_comp_canvas_gl_offscreen_is())
      {
+        /* What a frame reports is relative to the one before it, which is not
+         * the one the listeners last saw across a rotation. */
+        int rotation = ecore_evas_rotation_get(e_comp->ee);
+
+        if (rotation != _e_comp_canvas_gl_rotation)
+          {
+             _e_comp_canvas_gl_rotation = rotation;
+             _e_comp_canvas_gl_lost = EINA_TRUE;
+          }
+     }
+   if (_e_comp_canvas_gl_frames_are_given())
+     {
         /* A render that drew something and has no frame to read: the
          * listeners hear of nothing, and the next frame they hear of is
          * whole. One that drew nothing has no frame either, and loses
@@ -1520,6 +1544,30 @@ e_comp_canvas_gl_offscreen_new(int w EINA_UNUSED, int h EINA_UNUSED)
    Eina_List *nodes = NULL, *l;
    const char *name, *node;
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_DEVICE_FRAMES
+   /* Beside the canvas of a device the engine takes the render node of its GPU
+    * and no other. */
+   if (e_comp && e_comp->ee && ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_DEVICE))
+     {
+        static Eina_Bool no_render_node_told = EINA_FALSE;
+        char *device_node = NULL;
+
+        if (!ecore_evas_gl_drm_render_node_get(e_comp->ee, &device_node))
+          {
+             /* Every capture asks for a canvas */
+             if (!no_render_node_told)
+               {
+                  no_render_node_told = EINA_TRUE;
+                  WRN("the GPU of the main canvas has no render node");
+               }
+             return NULL;
+          }
+        ee = ecore_evas_gl_drm_offscreen_new(device_node, w, h, NULL, 0);
+        if (!ee) WRN("%s cannot be drawn on with GL", device_node);
+        free(device_node);
+        return ee;
+     }
+#endif
    it = eina_file_ls("/dev/dri");
    if (!it) return NULL;
    EINA_ITERATOR_FOREACH(it, name)

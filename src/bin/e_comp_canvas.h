@@ -12,16 +12,25 @@ typedef void (*E_Comp_Canvas_Frame_Cb)(void *data, const E_Comp_Canvas_Frame *fr
 
 extern E_API int E_EVENT_COMPOSITOR_UPDATE;
 
-/* The ecore_evas data key under which a backend that made its canvas with
- * ecore_evas_gl_drm_offscreen_new() says so, with any non-NULL value, so
- * that frame listeners can be given its frames. */
+/* The ecore_evas data key under which a backend says, with any non-NULL value,
+ * that its canvas is a GL one that gives its frames (ecore_evas_gl_drm_frame_*),
+ * so that frame listeners can be given them: the offscreen canvas of the
+ * headless wl_buffer backend, made with ecore_evas_gl_drm_offscreen_new(), and
+ * the canvas of a DRM device of wl_drm, made with ecore_evas_gl_drm_new(),
+ * which gives them while it is not rotated. */
 #define E_COMP_CANVAS_GL_OFFSCREEN "e_comp_canvas_gl_offscreen"
+/* Set, with any non-NULL value, by the backend whose canvas is that of a DRM
+ * device (ecore_evas_gl_drm_new()), which the engine asks for its render node
+ * and logs an error if it is any other canvas. */
+#define E_COMP_CANVAS_GL_DEVICE "e_comp_canvas_gl_device"
 
 E_API Eina_Bool e_comp_canvas_init(int w, int h);
-/* A canvas of w x h pixels that draws with GL on the first DRM render node
- * that can, with no display (ecore_evas_gl_drm_offscreen_new(), linear
- * frames). NULL when no node can, and when E is built against an EFL
- * without it. The frame callbacks are the caller's to set. */
+/* A canvas of w x h pixels that draws with GL with no display
+ * (ecore_evas_gl_drm_offscreen_new(), linear frames): on the render node of
+ * the GPU of the main canvas when that is a DRM device, which is the only node
+ * the engine accepts beside it, and otherwise on the first DRM render node that
+ * can. NULL when no node can, and when E is built against an EFL without it.
+ * The frame callbacks are the caller's to set. */
 E_API Ecore_Evas *e_comp_canvas_gl_offscreen_new(int w, int h);
 EINTERN void e_comp_canvas_clear(void);
 E_API void e_comp_canvas_resize(int w, int h);
@@ -116,7 +125,9 @@ E_API Eina_Bool e_comp_canvas_frame_pixels_get(const E_Comp_Canvas_Frame *frame,
  * where the zone of the frame is in it. */
 struct _E_Comp_Canvas_Frame_Dmabuf
 {
-   uint64_t modifier; /* the DRM format modifier of every plane: linear */
+   uint64_t modifier; /* the DRM format modifier of every plane, as the buffer has it:
+                       * not always linear, and DRM_FORMAT_MOD_INVALID when the
+                       * driver does not say */
    uint64_t buffer_id; /* names the buffer, never zero: see below */
    int fd[4]; /* the descriptor of each plane, -1 for those past plane_count */
    unsigned int stride[4]; /* the bytes between two rows of each plane */
@@ -127,23 +138,26 @@ struct _E_Comp_Canvas_Frame_Dmabuf
    unsigned int plane_count;
 };
 
-/* The frame of a canvas the GPU draws, as a dmabuf: today only the GL canvas
- * that the headless wl_buffer backend makes when the compositor engine is GL
- * and EFL has ecore_evas_gl_drm_offscreen_new() (EFL 1.30, not released
- * yet; configure detects it). Returns EINA_FALSE, and writes nothing, on
- * every other engine (including the buffer engine, which
- * e_comp_canvas_frame_pixels_get() reads), when E is built against an EFL
- * without it, when the zone is not inside the canvas, and when the buffer
- * cannot be exported.
+/* The frame of a canvas the GPU draws, as a dmabuf: the GL canvas that the
+ * headless wl_buffer backend makes when the compositor engine is GL, and the
+ * canvas of the DRM device of wl_drm while it is not rotated, when EFL has
+ * ecore_evas_gl_drm_offscreen_new() and, for the device, a canvas that gives
+ * frames (EFL 1.30, not released yet; configure detects both). Returns
+ * EINA_FALSE, and writes nothing, on every other engine (including the buffer
+ * engine, which e_comp_canvas_frame_pixels_get() reads), on a rotated device
+ * canvas, when E is built against an EFL without it, when the zone is not
+ * inside the canvas, and when the buffer cannot be exported.
  *
  * The buffer holds the whole canvas; zone says where the zone of the frame
  * is in it. Pixels are XRGB8888, so the alpha byte carries no information.
  *
- * The frames are linear, a single plane, so that they can be mapped and read
- * row by row: that costs the GPU some speed, and is the layout every
- * consumer can take. A consumer that would import them into a device and
- * wants the layout the GPU likes best is not served yet: the canvas is made
- * before any consumer exists, and there is no user to design that for.
+ * The frames of the headless canvas are linear, a single plane, so that they
+ * can be mapped and read row by row. Those of a device are in the layout the
+ * scanout buffer has: modifier says which, it may be tiled or compressed, may
+ * be DRM_FORMAT_MOD_INVALID, and may have several planes. A consumer that
+ * maps the frames checks for linear and a single plane and refuses the rest;
+ * one that imports them gives the modifier to the importer, or none when it is
+ * DRM_FORMAT_MOD_INVALID.
  *
  * Each call makes new descriptors, which the caller closes, plane_count of
  * them. They stay valid after cb returns, but the buffer is only the frame

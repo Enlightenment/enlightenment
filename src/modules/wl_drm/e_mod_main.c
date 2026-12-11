@@ -953,6 +953,15 @@ e_modapi_init(E_Module *m)
      {
         e_comp->ee = ecore_evas_new("gl_drm", 0, 0, 1, 1, NULL);
         e_comp_gl_set(!!e_comp->ee);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_DEVICE_FRAMES
+        /* The canvas of a device gives its frames to the listeners of
+         * e_comp_canvas.h, while it is not rotated. */
+        if (e_comp->ee)
+          {
+             ecore_evas_data_set(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN, e_comp);
+             ecore_evas_data_set(e_comp->ee, E_COMP_CANVAS_GL_DEVICE, e_comp);
+          }
+#endif
      }
 
    /* fallback to framebuffer drm (non-accel) */
