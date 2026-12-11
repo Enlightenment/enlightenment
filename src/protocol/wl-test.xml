@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="26">
+  <interface name="wl_test" version="27">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -799,5 +799,20 @@
       <arg name="x" type="int"/>
       <arg name="y" type="int"/>
     </request>
+
+    <request name="get_held_frames" since="27">
+      <description summary="ask how many buffers of the canvas are held">
+        Answers with a held_frames event.
+      </description>
+    </request>
+
+    <event name="held_frames" since="27">
+      <description summary="the buffers of the GL canvas that are held">
+        The number of buffers of the canvas that listeners hold through
+        e_comp_canvas_frame_hold(): what the canvas cannot draw in. 0 where
+        the canvas has no such buffers.
+      </description>
+      <arg name="count" type="uint"/>
+    </event>
   </interface>
 </protocol>

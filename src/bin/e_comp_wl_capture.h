@@ -57,6 +57,13 @@ typedef struct
     * not hold, whatever else the source drew since. */
    E_Comp_Wl_Capture_Render (*render_dmabuf)(void *impl, E_Comp_Wl_Capture_Target *target,
                                              const Eina_Rectangle *damage, unsigned int count);
+   /* NULL for a source that makes its canvas when it is made or wanted. The
+    * core is about to import the dmabuf of a client for the source, which has
+    * no canvas: the source makes it, and tells the core with
+    * e_comp_wl_capture_source_canvas_set(), if it can. Returns whether it has
+    * one. A source that makes its canvas only for the frames that are drawn
+    * with it, and drops it when no frame is wanted, needs this. */
+   Eina_Bool (*canvas_need)(void *impl);
 } E_Comp_Wl_Capture_Source_Funcs;
 
 /* Makes the ext_image_capture_source_v1 of id on client; impl is freed with

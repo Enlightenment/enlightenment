@@ -1572,6 +1572,12 @@ _wl_test_cb_desk_count_set(struct wl_client *client EINA_UNUSED, struct wl_resou
    e_zone_desk_count_set(e_zone_current_get(), x, y);
 }
 
+static void
+_wl_test_cb_get_held_frames(struct wl_client *client EINA_UNUSED, struct wl_resource *resource)
+{
+   wl_test_send_held_frames(resource, e_comp_canvas_frame_holds_get());
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1624,6 +1630,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_frame_drop,
    _wl_test_cb_pointer_hide,
    _wl_test_cb_desk_count_set,
+   _wl_test_cb_get_held_frames,
 };
 
 static void
@@ -1670,7 +1677,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 26,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 27,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

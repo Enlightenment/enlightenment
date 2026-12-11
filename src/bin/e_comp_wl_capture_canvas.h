@@ -34,6 +34,14 @@ EINTERN E_Comp_Wl_Capture_Render e_comp_wl_capture_canvas_render(E_Comp_Wl_Captu
                                                                  unsigned int count);
 
 #ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* Has the sessions of source offer dmabuf buffers, when the main canvas is a GL
+ * offscreen one (the headless backends): its device and modifiers are those of
+ * a capture canvas, which is another GL offscreen canvas of the same process on
+ * the same node, and which does not exist until a frame is wanted, after the
+ * sessions have their constraints. Any other main canvas (wl_drm, wl_wl, wl_x11,
+ * software) cannot be asked, EFL logs an error if it is, and offers none.
+ * Returns whether it offered them. */
+EINTERN Eina_Bool e_comp_wl_capture_canvas_dmabuf_offer(E_Comp_Wl_Capture_Source *source);
 /* The canvas of the GL one, for the source to tell the core of it with
  * e_comp_wl_capture_source_canvas_set(). */
 EINTERN Ecore_Evas *e_comp_wl_capture_canvas_ee_get(const E_Comp_Wl_Capture_Canvas *canvas);

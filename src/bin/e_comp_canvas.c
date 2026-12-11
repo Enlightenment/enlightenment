@@ -1169,6 +1169,8 @@ struct _E_Comp_Canvas_Frame_Hold
 };
 /* That of _e_comp_canvas_gl_frame, NULL while no listener holds it. */
 static E_Comp_Canvas_Frame_Hold *_e_comp_canvas_gl_hold = NULL;
+/* The holds that are alive: each is a buffer the canvas cannot draw in. */
+static unsigned int _e_comp_canvas_gl_holds = 0;
 /* What changed since the frame given to this consumer before, as the canvas
  * says, which is not what Evas redrew in this render: the first frame after
  * the callbacks are set, and one after a render that was held back, cover
@@ -1635,12 +1637,23 @@ e_comp_canvas_frame_hold(const E_Comp_Canvas_Frame *frame)
         _e_comp_canvas_gl_hold = calloc(1, sizeof(E_Comp_Canvas_Frame_Hold));
         if (!_e_comp_canvas_gl_hold) return NULL;
         _e_comp_canvas_gl_hold->frame = _e_comp_canvas_gl_frame;
+        _e_comp_canvas_gl_holds++;
      }
    _e_comp_canvas_gl_hold->count++;
    return _e_comp_canvas_gl_hold;
 #else
    (void)frame;
    return NULL;
+#endif
+}
+
+E_API unsigned int
+e_comp_canvas_frame_holds_get(void)
+{
+#ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
+   return _e_comp_canvas_gl_holds;
+#else
+   return 0;
 #endif
 }
 
@@ -1655,6 +1668,7 @@ e_comp_canvas_frame_release(E_Comp_Canvas_Frame_Hold *hold)
     * for the listeners after this one, and to give back. */
    if (hold == _e_comp_canvas_gl_hold) _e_comp_canvas_gl_hold = NULL;
    else ecore_evas_gl_drm_frame_release(hold->frame);
+   _e_comp_canvas_gl_holds--;
    free(hold);
 #else
    (void)hold;

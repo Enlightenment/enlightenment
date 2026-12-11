@@ -676,6 +676,24 @@ ck_dmabuf_buffer(Ck *ck, Ck_Frame *f)
    return ck->dmabuf_created;
 }
 
+/* Writes value in the w x h pixels at x, y of the dmabuf of f, as a client
+ * that scribbles on a buffer it reuses: what E is told is not damaged, and
+ * does not write, keeps it. The pixels of f are not changed. */
+static inline void
+ck_dmabuf_fill_rect(Ck *ck, Ck_Frame *f, int x, int y, int w, int h, uint32_t value)
+{
+   uint32_t stride = 0;
+   void *map, *map_data = NULL;
+   int i, j;
+
+   map = gbm_bo_map(f->bo, 0, 0, f->w, f->h, GBM_BO_TRANSFER_READ_WRITE, &stride, &map_data);
+   if (!map) tk_fail(ck->tk, "cannot map a dmabuf");
+   for (j = y; j < y + h; j++)
+     for (i = x; i < x + w; i++)
+       ((uint32_t *)((unsigned char *)map + (j * stride)))[i] = value;
+   gbm_bo_unmap(f->bo, map_data);
+}
+
 /* Copies the dmabuf of a frame to its pixels. A window frame is opaque and the
  * X byte of the dmabuf is no value, so it is set here: what is compared is
  * the colour. */

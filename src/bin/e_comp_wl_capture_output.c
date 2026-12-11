@@ -16,6 +16,21 @@
  * when the frame is written, and reading it renders the canvas first
  * (ecore_evas_buffer_pixels_get()), so it is the canvas as drawn then.
  *
+ * A frame of the GL canvas is also drawn into the dmabuf of a capturer that
+ * offers one, with no copy and no GL of E's: the source has a capture
+ * canvas (e_comp_wl_capture_canvas.h) of the size of its zone with one image
+ * on it, the dmabuf of the main canvas frame as a native surface placed so
+ * that the zone fills the canvas, and the core renders that canvas into the
+ * dmabuf. The main canvas has few buffers (four with Mesa) and stops drawing
+ * when they are all held, so the sources hold one between them: every source
+ * with an image moves it to the buffer of each render, whatever zone that
+ * render was told of for (the buffer holds the whole canvas), and the buffer
+ * is held until the last of them has moved on. The image is made, changed
+ * and deleted from the listener: it is not an object of the canvas that is
+ * drawing. The canvas is made when the core first needs it for a dmabuf
+ * frame, and when nobody asked for a frame for IMAGE_KEEP_SECONDS the image,
+ * its hold and the canvas go.
+ *
  * A canvas that gives neither (X11, wl_drm and wl_wl) is read through an
  * Evas snapshot object over the zone: the canvas draws it with what is below,
  * and it holds that drawing. It is made when a frame is wanted, and kept
@@ -30,9 +45,16 @@
 #define E_COMP_WL
 #include "e.h"
 #include "e_comp_wl_capture.h"
+#include "e_comp_wl_capture_canvas.h"
 #include "ext-image-capture-source-v1-server-protocol.h"
 /* How long the snapshot is kept when no session wants a frame. */
 #define SNAPSHOT_KEEP_SECONDS 1.0
+/* The same for the image of the main canvas frame on the capture canvas, and
+ * for the canvas. */
+#define IMAGE_KEEP_SECONDS 1.0
+/* The version of struct dmabuf_attributes that Evas takes (EVAS_DMABUF_ATTRIBUTE_VERSION,
+ * which E's own dmabuf code sets as well). */
+#define DMABUF_ATTRIBUTES_VERSION 1
 
 typedef enum
 {
@@ -42,6 +64,20 @@ typedef enum
    /* The frames do not: the snapshot object is the only way to read them. */
    CONTENT_SNAPSHOT
 } Output_Content;
+
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* The main canvas buffer of one render as the images show it: the hold that
+ * keeps it, its dmabuf, whose descriptors are ours until the last image
+ * showing it moves on, and the attributes Evas keeps a pointer to while an
+ * image shows them. */
+typedef struct
+{
+   E_Comp_Canvas_Frame_Hold *hold;
+   E_Comp_Canvas_Frame_Dmabuf dmabuf;
+   struct dmabuf_attributes attr;
+   unsigned int refs;
+} Output_Shown;
+#endif
 
 typedef struct
 {
@@ -75,11 +111,28 @@ typedef struct
    Ecore_Job *job;
    /* Deletes the snapshot when no frame has been wanted for a while. */
    Ecore_Timer *snapshot_timer;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   /* The sessions were offered dmabuf buffers, which the capture canvas draws:
+    * the main canvas is a GL one. */
+   Eina_Bool dmabuf;
+   E_Comp_Wl_Capture_Canvas *canvas;
+   /* The main canvas frame as the canvas shows it, while it does: the image,
+    * and what it was made from. */
+   Evas_Object *image;
+   Output_Shown *shown;
+   /* Deletes the image and the canvas when no frame has been wanted for a while. */
+   Ecore_Timer *image_timer;
+#endif
 } Output_Source;
 
 static struct wl_global *_global = NULL;
 static Eina_List *_output_sources = NULL;
 static Eina_List *_handlers = NULL;
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* The buffer of the last render the images were moved to, while some image
+ * shows it: not owned, it goes with its last reference. */
+static Output_Shown *_shown_latest = NULL;
+#endif
 
 static void
 _e_comp_wl_capture_output_snapshot_del(Output_Source *os)
@@ -133,6 +186,212 @@ _e_comp_wl_capture_output_snapshot_job_schedule(Output_Source *os)
    if (!os->job) os->job = ecore_job_add(_e_comp_wl_capture_output_snapshot_job_cb, os);
 }
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+static void
+_e_comp_wl_capture_output_shown_unref(Output_Shown *shown)
+{
+   unsigned int i;
+
+   if (--shown->refs) return;
+   if (_shown_latest == shown) _shown_latest = NULL;
+   for (i = 0; i < shown->dmabuf.plane_count; i++) close(shown->dmabuf.fd[i]);
+   e_comp_canvas_frame_release(shown->hold);
+   free(shown);
+}
+
+/* The buffer of the render frame is of, with a reference for the caller: the
+ * same one for every frame of a render (the frames of a render share one hold,
+ * see e_comp_canvas_frame_hold()), made for the first of them. NULL when the
+ * canvas gives no dmabuf or the buffer is not one the images can show. */
+static Output_Shown *
+_e_comp_wl_capture_output_shown_get(const E_Comp_Canvas_Frame *frame)
+{
+   Output_Shown *shown;
+   E_Comp_Canvas_Frame_Hold *hold;
+   unsigned int i;
+
+   hold = e_comp_canvas_frame_hold(frame);
+   if (!hold) return NULL;
+   if ((_shown_latest) && (_shown_latest->hold == hold))
+     {
+        e_comp_canvas_frame_release(hold);
+        _shown_latest->refs++;
+        return _shown_latest;
+     }
+   shown = E_NEW(Output_Shown, 1);
+   if (!shown)
+     {
+        e_comp_canvas_frame_release(hold);
+        return NULL;
+     }
+   if (!e_comp_canvas_frame_dmabuf_get(frame, &shown->dmabuf))
+     {
+        e_comp_canvas_frame_release(hold);
+        free(shown);
+        return NULL;
+     }
+   shown->hold = hold;
+   shown->refs = 1;
+   if ((shown->dmabuf.format != DMABUF_FORMAT_XRGB8888) || (shown->dmabuf.plane_count < 1) ||
+       (shown->dmabuf.plane_count > MAX_DMABUF_PLANES))
+     {
+        _e_comp_wl_capture_output_shown_unref(shown);
+        return NULL;
+     }
+   shown->attr.version = DMABUF_ATTRIBUTES_VERSION;
+   shown->attr.width = shown->dmabuf.w;
+   shown->attr.height = shown->dmabuf.h;
+   shown->attr.format = shown->dmabuf.format;
+   shown->attr.n_planes = shown->dmabuf.plane_count;
+   for (i = 0; i < shown->dmabuf.plane_count; i++)
+     {
+        shown->attr.fd[i] = shown->dmabuf.fd[i];
+        shown->attr.offset[i] = shown->dmabuf.offset[i];
+        shown->attr.stride[i] = shown->dmabuf.stride[i];
+        shown->attr.modifier[i] = shown->dmabuf.modifier;
+     }
+   _shown_latest = shown;
+   return shown;
+}
+
+static void
+_e_comp_wl_capture_output_image_drop(Output_Source *os)
+{
+   E_FREE_FUNC(os->image_timer, ecore_timer_del);
+   if (os->image)
+     {
+        evas_object_del(os->image);
+        os->image = NULL;
+     }
+   if (os->shown) _e_comp_wl_capture_output_shown_unref(os->shown);
+   os->shown = NULL;
+}
+
+/* Where the zone is on the image, which is the size of the main canvas. */
+static void
+_e_comp_wl_capture_output_image_geometry_set(Output_Source *os)
+{
+   if (!os->image) return;
+   evas_object_geometry_set(os->image, -os->zone->x, -os->zone->y, os->shown->dmabuf.w,
+                            os->shown->dmabuf.h);
+}
+
+/* Shows the buffer of the render frame is of on the capture canvas, in place of
+ * the one before it. A frame of a zone that is not inside the canvas cannot be
+ * exported: it is not a reason to drop the image of another zone. What the render changed is not marked on the image: a
+ * render into a dmabuf draws the rectangles the dmabuf lacks, which the core
+ * gives from what its sessions were told, and those are what the canvas draws
+ * again. EINA_FALSE, with the image gone, when the canvas cannot show the
+ * buffer. */
+static Eina_Bool
+_e_comp_wl_capture_output_image_show(Output_Source *os, const E_Comp_Canvas_Frame *frame)
+{
+   Output_Shown *shown, *old;
+   Evas_Native_Surface ns;
+   Eina_Bool fresh;
+
+   shown = _e_comp_wl_capture_output_shown_get(frame);
+   if (!shown) return EINA_FALSE;
+   if (shown == os->shown)
+     {
+        _e_comp_wl_capture_output_shown_unref(shown);
+        return EINA_TRUE;
+     }
+
+   /* The main canvas was resized: its buffers are other ones, of another size. */
+   if ((os->image) && ((shown->dmabuf.w != os->shown->dmabuf.w) ||
+                       (shown->dmabuf.h != os->shown->dmabuf.h)))
+     _e_comp_wl_capture_output_image_drop(os);
+   fresh = !os->image;
+   if (fresh)
+     {
+        os->image = evas_object_image_filled_add(e_comp_wl_capture_canvas_evas_get(os->canvas));
+        if (!os->image) goto fail;
+        evas_object_pass_events_set(os->image, EINA_TRUE);
+        evas_object_image_alpha_set(os->image, EINA_FALSE);
+        evas_object_image_size_set(os->image, shown->dmabuf.w, shown->dmabuf.h);
+     }
+
+   memset(&ns, 0, sizeof(ns));
+   ns.version = EVAS_NATIVE_SURFACE_VERSION;
+   ns.type = EVAS_NATIVE_SURFACE_WL_DMABUF;
+   ns.data.wl_dmabuf.attr = &shown->attr;
+   evas_object_image_native_surface_set(os->image, &ns);
+   /* A surface Evas cannot show leaves the image with none, and loses the one it
+    * had. */
+   if (!evas_object_image_native_surface_get(os->image))
+     {
+        _e_comp_wl_capture_output_image_drop(os);
+        goto fail;
+     }
+
+   old = os->shown;
+   os->shown = shown;
+   if (old) _e_comp_wl_capture_output_shown_unref(old);
+   if (fresh)
+     {
+        _e_comp_wl_capture_output_image_geometry_set(os);
+        evas_object_show(os->image);
+     }
+   return EINA_TRUE;
+
+fail:
+   _e_comp_wl_capture_output_shown_unref(shown);
+   return EINA_FALSE;
+}
+
+/* The canvas the core draws dmabuf frames with is told of with the core: it
+ * and the targets made for it go together. */
+static void
+_e_comp_wl_capture_output_canvas_told(Output_Source *os)
+{
+   if (os->source)
+     e_comp_wl_capture_source_canvas_set(os->source, os->canvas ?
+                                         e_comp_wl_capture_canvas_ee_get(os->canvas) : NULL);
+}
+
+static void
+_e_comp_wl_capture_output_canvas_drop(Output_Source *os)
+{
+   E_Comp_Wl_Capture_Canvas *canvas = os->canvas;
+
+   _e_comp_wl_capture_output_image_drop(os);
+   if (!canvas) return;
+   os->canvas = NULL;
+   _e_comp_wl_capture_output_canvas_told(os);
+   e_comp_wl_capture_canvas_free(canvas);
+}
+
+static Eina_Bool
+_e_comp_wl_capture_output_image_timer_cb(void *data)
+{
+   Output_Source *os = data;
+
+   os->image_timer = NULL;
+   _e_comp_wl_capture_output_canvas_drop(os);
+   return ECORE_CALLBACK_CANCEL;
+}
+
+/* The core is about to draw a dmabuf frame and has no canvas: a source that
+ * only ever serves shared memory never makes one. */
+static Eina_Bool
+_e_comp_wl_capture_output_source_canvas_need(void *impl)
+{
+   Output_Source *os = impl;
+
+   if ((!os->dmabuf) || (!os->zone)) return EINA_FALSE;
+   if (os->canvas) return EINA_TRUE;
+   os->canvas = e_comp_wl_capture_canvas_new(os->w, os->h);
+   if (!os->canvas)
+     {
+        WRN("no canvas to draw output %p for a capture: its dmabuf frames fail", os->output);
+        return EINA_FALSE;
+     }
+   _e_comp_wl_capture_output_canvas_told(os);
+   return EINA_TRUE;
+}
+#endif
+
 static void
 _e_comp_wl_capture_output_source_listener_del(Output_Source *os)
 {
@@ -148,6 +407,9 @@ _e_comp_wl_capture_output_source_stop(Output_Source *os)
    _e_comp_wl_capture_output_source_listener_del(os);
    E_FREE_FUNC(os->job, ecore_job_del);
    _e_comp_wl_capture_output_snapshot_del(os);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   _e_comp_wl_capture_output_canvas_drop(os);
+#endif
    os->output = NULL;
    if (os->zone)
      {
@@ -395,6 +657,44 @@ _e_comp_wl_capture_output_source_render(void *impl, void *pixels, int stride,
    return E_COMP_WL_CAPTURE_RENDER_LATER;
 }
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+/* Draws the main canvas frame the capture canvas shows into the dmabuf. A frame
+ * that is not being told of, when none is shown, is waited for: the main canvas
+ * draws what is asked for again, and the frame comes with the listener. */
+static E_Comp_Wl_Capture_Render
+_e_comp_wl_capture_output_source_render_dmabuf(void *impl, E_Comp_Wl_Capture_Target *target,
+                                               const Eina_Rectangle *damage, unsigned int count)
+{
+   Output_Source *os = impl;
+   unsigned int i;
+
+   if ((!os->zone) || (!os->canvas)) return E_COMP_WL_CAPTURE_RENDER_FAILED;
+   /* The main canvas can draw the new size before the source is told of it. The
+    * frame waits, with no damage added: the zone differs from the size the
+    * sessions were told, which only changes in the handler of the zone resize
+    * event, which is on its way, and which fails the frames that do not fit
+    * with buffer_constraints (e_comp_wl_capture_source_resized()). */
+   if ((os->zone->w != os->w) || (os->zone->h != os->h)) return E_COMP_WL_CAPTURE_RENDER_LATER;
+   if (!os->image)
+     {
+        if (os->frame)
+          {
+             if (!_e_comp_wl_capture_output_image_show(os, os->frame))
+               return E_COMP_WL_CAPTURE_RENDER_FAILED;
+          }
+        else
+          {
+             for (i = 0; i < count; i++)
+               evas_damage_rectangle_add(e_comp->evas, os->zone->x + damage[i].x,
+                                         os->zone->y + damage[i].y, damage[i].w, damage[i].h);
+             return E_COMP_WL_CAPTURE_RENDER_LATER;
+          }
+     }
+   return e_comp_wl_capture_canvas_render_dmabuf(os->canvas, e_comp_wl_capture_target_get(target),
+                                                 damage, count);
+}
+#endif
+
 static void
 _e_comp_wl_capture_output_source_frame_cb(void *data, const E_Comp_Canvas_Frame *frame)
 {
@@ -402,6 +702,15 @@ _e_comp_wl_capture_output_source_frame_cb(void *data, const E_Comp_Canvas_Frame 
    const uint32_t *image;
    Eina_Rectangle box;
 
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   /* Showing every render, wanted or not and for whatever zone, is what lets a
+    * frame asked for after the change was drawn be drawn from what is shown,
+    * with no frame to wait for, and what keeps the images of all the sources on
+    * the one buffer that is held. */
+   if ((os->image) && (!_e_comp_wl_capture_output_image_show(os, frame)) &&
+       (e_comp_canvas_frame_zone_get(frame) == os->zone))
+     _e_comp_wl_capture_output_image_drop(os);
+#endif
    if (e_comp_canvas_frame_zone_get(frame) != os->zone) return;
    if (os->snapshot) os->snapshot_drawn = EINA_TRUE;
    if (!os->wanted)
@@ -442,6 +751,11 @@ _e_comp_wl_capture_output_source_wanted_set(void *impl, Eina_Bool wanted)
    os->wanted = wanted;
    if (!wanted)
      {
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+        if (((os->image) || (os->canvas)) && (!os->image_timer))
+          os->image_timer = ecore_timer_loop_add(IMAGE_KEEP_SECONDS,
+                                                 _e_comp_wl_capture_output_image_timer_cb, os);
+#endif
         os->snapshot_needed = EINA_FALSE;
         if ((os->snapshot) && (!os->snapshot_timer))
           os->snapshot_timer =
@@ -450,6 +764,9 @@ _e_comp_wl_capture_output_source_wanted_set(void *impl, Eina_Bool wanted)
         return;
      }
    E_FREE_FUNC(os->snapshot_timer, ecore_timer_del);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   E_FREE_FUNC(os->image_timer, ecore_timer_del);
+#endif
    if (!os->changed) return;
    os->changed = EINA_FALSE;
    if ((os->content == CONTENT_SNAPSHOT) && (os->snapshot) && (os->snapshot_drawn))
@@ -494,7 +811,11 @@ static const E_Comp_Wl_Capture_Source_Funcs _output_source_funcs =
    _e_comp_wl_capture_output_source_render,
    _e_comp_wl_capture_output_source_area_get,
    _e_comp_wl_capture_output_source_wanted_set,
-   _e_comp_wl_capture_output_source_free
+   _e_comp_wl_capture_output_source_free,
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   _e_comp_wl_capture_output_source_render_dmabuf,
+   _e_comp_wl_capture_output_source_canvas_need
+#endif
 };
 
 static void
@@ -538,7 +859,13 @@ _e_comp_wl_capture_output_cb_create_source(struct wl_client *client,
    if (!zone)
      e_comp_wl_capture_source_stopped(source);
    else
-     os->listener = e_comp_canvas_frame_listener_add(_e_comp_wl_capture_output_source_frame_cb, os);
+     {
+        os->listener = e_comp_canvas_frame_listener_add(_e_comp_wl_capture_output_source_frame_cb,
+                                                        os);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+        os->dmabuf = e_comp_wl_capture_canvas_dmabuf_offer(source);
+#endif
+     }
 }
 
 static void
@@ -583,6 +910,9 @@ _e_comp_wl_capture_output_zone_resized_cb(void *data EINA_UNUSED, int type EINA_
         if ((os->w == ev->zone->w) && (os->h == ev->zone->h))
           {
              _e_comp_wl_capture_output_snapshot_geometry_set(os);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+             _e_comp_wl_capture_output_image_geometry_set(os);
+#endif
              if (!os->wanted) _e_comp_wl_capture_output_changed_add(os, NULL);
              if (os->source) e_comp_wl_capture_source_area_changed(os->source);
              continue;
@@ -590,6 +920,16 @@ _e_comp_wl_capture_output_zone_resized_cb(void *data EINA_UNUSED, int type EINA_
         os->w = ev->zone->w;
         os->h = ev->zone->h;
         _e_comp_wl_capture_output_snapshot_geometry_set(os);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+        if (os->canvas)
+          {
+             /* The targets are of the size the canvas had, and the image is
+              * shown again from the next frame. */
+             _e_comp_wl_capture_output_image_drop(os);
+             e_comp_wl_capture_canvas_resize(os->canvas, os->w, os->h);
+             _e_comp_wl_capture_output_canvas_told(os);
+          }
+#endif
         if (os->source)
           {
              e_comp_wl_capture_source_resized(os->source);

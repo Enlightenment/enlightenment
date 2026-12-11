@@ -374,31 +374,6 @@ _e_comp_wl_capture_window_canvas_drop(Window_Source *ws)
    e_comp_wl_capture_canvas_free(canvas);
 }
 
-/* Has the sessions offered dmabuf buffers, when the main canvas is a GL
- * offscreen one (the headless backends): its device and modifiers are those of
- * the capture canvas, which is another GL offscreen canvas of the same
- * process on the same node, and does not exist until a frame is wanted, which
- * is after the sessions have their constraints. Any other main canvas (wl_drm,
- * wl_wl, wl_x11, software) cannot be asked, EFL logs an error if it is, and
- * offers none. */
-static void
-_e_comp_wl_capture_window_dmabuf_offer(Window_Source *ws)
-{
-#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
-   uint64_t *modifiers = NULL;
-   unsigned int count = 0;
-   dev_t device;
-
-   if ((!e_comp->gl) || (!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN)) ||
-       (!ecore_evas_gl_drm_node_get(e_comp->ee, &device)) ||
-       (!ecore_evas_gl_drm_target_modifiers_get(e_comp->ee, DMABUF_FORMAT_XRGB8888, &modifiers,
-                                                &count)))
-     return;
-   e_comp_wl_capture_source_dmabuf_set(ws->source, device, modifiers, count);
-   free(modifiers);
-#endif
-}
-
 /* The core draws dmabuf frames with the canvas: it is told of every change. */
 static void
 _e_comp_wl_capture_window_canvas_told(Window_Source *ws)
@@ -779,7 +754,9 @@ _e_comp_wl_capture_window_cb_create_source(struct wl_client *client,
    if (!source) return;
    ws->source = source;
    if (!ec) e_comp_wl_capture_source_stopped(source);
-   else _e_comp_wl_capture_window_dmabuf_offer(ws);
+#ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+   else e_comp_wl_capture_canvas_dmabuf_offer(source);
+#endif
 }
 
 static void

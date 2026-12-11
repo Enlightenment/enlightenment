@@ -49,6 +49,7 @@ typedef struct
    int answered;
    int virtual_output_ok;
    unsigned int frames_seen;
+   unsigned int held;
 } Ctx;
 
 static Ctx ctx;
@@ -81,9 +82,18 @@ _frames(void *data __attribute__((unused)), struct wl_test *t __attribute__((unu
    ctx.frames_seen = count;
 }
 
+static void
+_held_frames(void *data __attribute__((unused)), struct wl_test *t __attribute__((unused)),
+             uint32_t count)
+{
+   ctx.held = count;
+   ctx.answered = 1;
+}
+
 static const struct wl_test_listener _tester_listener =
 {
    .frames = _frames,
+   .held_frames = _held_frames,
    .pixel = _pixel,
    .virtual_output_result = _virtual_output_result
 };
@@ -140,8 +150,8 @@ _ctx_init(Tk *tk)
 {
    memset(&ctx, 0, sizeof(ctx));
    ctx.tk = tk;
-   ctx.tester = tk_bind(tk, &wl_test_interface, 25);
-   if (!ctx.tester) tk_fail(tk, "no wl_test version 25");
+   ctx.tester = tk_bind(tk, &wl_test_interface, 27);
+   if (!ctx.tester) tk_fail(tk, "no wl_test version 27");
    wl_test_add_listener(ctx.tester, &_tester_listener, NULL);
    /* E animates its pointer, and the output changes at each frame of it,
     * which a test that counts what changed has no use for. */
@@ -265,6 +275,9 @@ _screen_square(Tk_Toplevel *top, Screen *screen, int sx, int sy)
    wl_surface_attach(surface, screen->buffer, 0, 0);
    wl_surface_damage(surface, sx, sy, SQUARE_SIZE, SQUARE_SIZE);
    wl_surface_commit(surface);
+   /* A test that then waits on another connection would leave the commit in the
+    * buffer of this one, and E would have nothing to draw. */
+   wl_display_flush(tk_display(ctx.tk));
 }
 
 static void
@@ -328,7 +341,7 @@ _first(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen, Ck_Frame *f)
    if (!f->ready)
      tk_fail(ck->tk, "first: the frame failed with reason %u", f->reason);
    for (i = 0; i < 5; i++)
-     if (ck_pixel(f, xs[i], ys[i]) != want[i])
+     if (!ck_pixel_is(ck, ck_pixel(f, xs[i], ys[i]), want[i]))
        tk_fail(ck->tk, "first: the frame has %#x at %d,%d, the screen %#x",
                ck_pixel(f, xs[i], ys[i]), xs[i], ys[i], want[i]);
    if (f->transform != WL_OUTPUT_TRANSFORM_NORMAL)
@@ -361,7 +374,7 @@ _idle_frame(Ck *ck, Ck_Session *s, Ck_Frame *f, const int32_t (*held)[4], int co
    f->w = s->w;
    f->h = s->h;
    f->stride = f->w * 4;
-   f->buffer = ck_shm_buffer(ck, f->w, f->h, f->stride, WL_SHM_FORMAT_XRGB8888, &f->pixels, NULL);
+   f->buffer = ck_frame_buffer(ck, s, f, WL_SHM_FORMAT_XRGB8888);
    for (i = 0; i < (f->w * f->h); i++) f->pixels[i] = SENTINEL;
    ck_frame_begin_damaged(s, f, f->buffer, held, count);
    tk_sync(ck->tk);
@@ -371,9 +384,9 @@ _idle_frame(Ck *ck, Ck_Session *s, Ck_Frame *f, const int32_t (*held)[4], int co
 }
 
 static int
-_frame_has_square(const Ck_Frame *f, int x, int y)
+_frame_has_square(const Ck *ck, const Ck_Frame *f, int x, int y)
 {
-   return (ck_pixel(f, x + 16, y + 16) == GREEN) && (f->damage_count > 0) &&
+   return ck_pixel_is(ck, ck_pixel(f, x + 16, y + 16), GREEN) && (f->damage_count > 0) &&
      (f->dx <= x) && (f->dy <= y) && (f->dx + f->dw >= x + SQUARE_SIZE) &&
      (f->dy + f->dh >= y + SQUARE_SIZE);
 }
@@ -390,7 +403,7 @@ _square_frame(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen, int x, in
    _screen_square(top, screen, x, y);
    ck_frame_wait(ck, f);
    if (!f->ready) tk_fail(ck->tk, "change: the frame failed with reason %u", f->reason);
-   if (!_frame_has_square(f, x, y))
+   if (!_frame_has_square(ck, f, x, y))
      tk_fail(ck->tk, "change: the first frame has %#x at the square, damage %d,%d %dx%d of a "
              "square at %d,%d", ck_pixel(f, x + 16, y + 16), f->dx, f->dy, f->dw, f->dh, x, y);
 }
@@ -439,6 +452,12 @@ _churn(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
    unsigned int before, drawn;
    int i;
 
+#ifdef CK_WITH_DMABUF
+   /* The GPU draws the frames of the main canvas into the capture canvas as
+    * they come, so a change that was drawn before it is asked for is already
+    * there: one frame drawn per change. */
+   if (ck->dmabuf_frames) per_frame = 1;
+#endif
    before = _frames_count(0);
    for (i = 0; i < CHURN_FRAMES; i++)
      {
@@ -449,7 +468,7 @@ _churn(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
         ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
         ck_frame_wait(ck, &f);
         if (!f.ready) tk_fail(ck->tk, "churn: frame %d failed with reason %u", i, f.reason);
-        if (ck_pixel(&f, x + 16, CHURN_Y + 16) != GREEN)
+        if (!ck_pixel_is(ck, ck_pixel(&f, x + 16, CHURN_Y + 16), GREEN))
           tk_fail(ck->tk, "churn: frame %d has %#x at its square", i,
                   ck_pixel(&f, x + 16, CHURN_Y + 16));
         ck_frame_end(&f);
@@ -524,9 +543,7 @@ _two_sessions(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
    memset(&fresh, 0, sizeof(fresh));
    fresh.w = first.w;
    fresh.h = first.h;
-   fresh.stride = fresh.w * 4;
-   fresh.buffer = ck_shm_buffer(ck, fresh.w, fresh.h, fresh.stride, WL_SHM_FORMAT_XRGB8888,
-                                &fresh.pixels, NULL);
+   fresh.buffer = ck_frame_buffer(ck, &first, &fresh, WL_SHM_FORMAT_XRGB8888);
 
    /* E has the change in its canvas, and has not drawn it yet. */
    _screen_square(top, screen, SQUARE3_X, SQUARE3_Y);
@@ -538,9 +555,9 @@ _two_sessions(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
      tk_fail(ck->tk, "two: the first frame failed with reason %u", fresh.reason);
    if (!waiting.ready)
      tk_fail(ck->tk, "two: the waiting frame failed with reason %u", waiting.reason);
-   if (ck_pixel(&fresh, 5, 5) != LEFT)
+   if (!ck_pixel_is(ck, ck_pixel(&fresh, 5, 5), LEFT))
      tk_fail(ck->tk, "two: %#x at 5,5 in the first frame", ck_pixel(&fresh, 5, 5));
-   if (!_frame_has_square(&waiting, SQUARE3_X, SQUARE3_Y))
+   if (!_frame_has_square(ck, &waiting, SQUARE3_X, SQUARE3_Y))
      tk_fail(ck->tk, "two: the waiting frame has %#x at the square, damage %d,%d %dx%d",
              ck_pixel(&waiting, SQUARE3_X + 16, SQUARE3_Y + 16), waiting.dx, waiting.dy,
              waiting.dw, waiting.dh);
@@ -578,10 +595,10 @@ _lost_change(Ck *ck, Tk_Toplevel *top, Screen *screen)
    ck_frame_begin(ck, &other, &g, WL_SHM_FORMAT_XRGB8888);
    ck_frame_wait(ck, &g);
    if (!g.ready) tk_fail(ck->tk, "lost: the frame of the second session: %u", g.reason);
-   if (ck_pixel(&g, SQUARE5_X + 16, SQUARE5_Y + 16) != GREEN)
+   if (!ck_pixel_is(ck, ck_pixel(&g, SQUARE5_X + 16, SQUARE5_Y + 16), GREEN))
      tk_fail(ck->tk, "lost: the first change is %#x in the frame",
              ck_pixel(&g, SQUARE5_X + 16, SQUARE5_Y + 16));
-   if (ck_pixel(&g, SQUARE6_X + 16, SQUARE6_Y + 16) != GREEN)
+   if (!ck_pixel_is(ck, ck_pixel(&g, SQUARE6_X + 16, SQUARE6_Y + 16), GREEN))
      tk_fail(ck->tk, "lost: the change made while no frame was wanted is %#x in the frame",
              ck_pixel(&g, SQUARE6_X + 16, SQUARE6_Y + 16));
    ck_frame_end(&g);
@@ -589,7 +606,8 @@ _lost_change(Ck *ck, Tk_Toplevel *top, Screen *screen)
    ck_frame_begin(ck, &mine, &f, WL_SHM_FORMAT_XRGB8888);
    ck_frame_wait(ck, &f);
    if (!f.ready) tk_fail(ck->tk, "lost: the frame of the first session: %u", f.reason);
-   if ((ck_pixel(&f, SQUARE6_X + 16, SQUARE6_Y + 16) != GREEN) || (f.dx > SQUARE6_X) ||
+   if ((!ck_pixel_is(ck, ck_pixel(&f, SQUARE6_X + 16, SQUARE6_Y + 16), GREEN)) ||
+       (f.dx > SQUARE6_X) ||
        (f.dy > SQUARE6_Y) || ((f.dx + f.dw) < (SQUARE6_X + SQUARE_SIZE)) ||
        ((f.dy + f.dh) < (SQUARE6_Y + SQUARE_SIZE)))
      tk_fail(ck->tk, "lost: the first session was not told of the change: %#x, damage %d,%d %dx%d",
@@ -611,7 +629,7 @@ _changed_unasked(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
    ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
    ck_frame_wait(ck, &f);
    if (!f.ready) tk_fail(ck->tk, "unasked: the frame failed with reason %u", f.reason);
-   if (ck_pixel(&f, SQUARE4_X + 16, SQUARE4_Y + 16) != GREEN)
+   if (!ck_pixel_is(ck, ck_pixel(&f, SQUARE4_X + 16, SQUARE4_Y + 16), GREEN))
      tk_fail(ck->tk, "unasked: the square is %#x in the frame",
              ck_pixel(&f, SQUARE4_X + 16, SQUARE4_Y + 16));
    ck_frame_end(&f);
@@ -969,6 +987,593 @@ static const struct wl_registry_listener _registry_listener =
    _registry_global, _registry_global_remove
 };
 
+#ifdef CK_WITH_DMABUF
+#define DMABUF_SQUARES 6
+#define SENTINEL_DMABUF CK_DMABUF_SENTINEL
+/* How far past the damage a frame can be written. */
+#define DAMAGE_TILE 16
+
+typedef struct
+{
+   int x, y;
+} Square;
+
+/* Where each case of the dmabuf frames paints, in canvas pixels: none of them
+ * touches the corners or the middle of the screen. */
+static const Square _squares[DMABUF_SQUARES] =
+{
+   { 300, 300 }, { 200, 300 }, { 400, 100 }, { 600, 500 }, { 800, 200 }, { 300, 650 }
+};
+
+/* Repaints the screen as it was first, with none of the squares, and waits for
+ * E to have drawn it. */
+static void
+_screen_clear(Tk_Toplevel *top, Screen *screen)
+{
+   int x, y;
+
+   for (y = 0; y < screen->h; y++)
+     for (x = 0; x < screen->w; x++)
+       screen->pixels[(y * screen->w) + x] = (x < screen->w / 2) ? LEFT : RIGHT;
+   _screen_repaint(top, screen, 0);
+}
+
+/* What the canvas shows at x,y when the squares of the first count of
+ * _squares are painted on it. */
+static uint32_t
+_model_pixel(const Screen *screen, int count, int x, int y)
+{
+   int i;
+
+   for (i = 0; i < count; i++)
+     if ((x >= _squares[i].x) && (x < _squares[i].x + SQUARE_SIZE) && (y >= _squares[i].y) &&
+         (y < _squares[i].y + SQUARE_SIZE))
+       return GREEN;
+   return (x < screen->w / 2) ? LEFT : RIGHT;
+}
+
+/* Fails unless every pixel of f, the frame of the zone at zx,zy of the canvas,
+ * is what the canvas shows with the first count squares, inside the slack. */
+static void
+_model_check(const Ck *ck, const Screen *screen, const Ck_Frame *f, int zx, int zy, int count,
+             const char *what)
+{
+   int x, y;
+
+   for (y = 0; y < f->h; y++)
+     for (x = 0; x < f->w; x++)
+       {
+          uint32_t want = _model_pixel(screen, count, zx + x, zy + y);
+
+          if (!ck_pixel_is(ck, ck_pixel(f, x, y), want))
+            tk_fail(ck->tk, "%s: the frame has %#x at %d,%d, the canvas %#x at %d,%d", what,
+                    ck_pixel(f, x, y), x, y, want, zx + x, zy + y);
+       }
+}
+
+/* How the pixels of two frames of the same size differ: the largest difference
+ * of a channel, and how many pixels differ at all. */
+static int
+_frames_compare(const Ck_Frame *a, const Ck_Frame *b, unsigned int *differing)
+{
+   int x, y, worst = 0, shift;
+
+   *differing = 0;
+   for (y = 0; y < a->h; y++)
+     for (x = 0; x < a->w; x++)
+       {
+          uint32_t pa = ck_pixel(a, x, y), pb = ck_pixel(b, x, y);
+          int pixel_worst = 0;
+
+          for (shift = 0; shift < 24; shift += 8)
+            {
+               int ca = (pa >> shift) & 0xff, cb = (pb >> shift) & 0xff;
+               int d = (ca > cb) ? (ca - cb) : (cb - ca);
+
+               if (d > pixel_worst) pixel_worst = d;
+            }
+          if (pixel_worst) (*differing)++;
+          if (pixel_worst > worst) worst = pixel_worst;
+       }
+   return worst;
+}
+
+/* The frame of s, which is made of shared memory whatever the capturer does
+ * by default. */
+static void
+_shm_frame_begin(Ck *ck, Ck_Session *s, Ck_Frame *f)
+{
+   ck->dmabuf_frames = 0;
+   ck_frame_begin(ck, s, f, WL_SHM_FORMAT_XRGB8888);
+   ck->dmabuf_frames = 1;
+}
+
+/* A frame that is waited for, and given back. */
+static void
+_first_frame_drop(Ck *ck, Ck_Session *s, const char *what)
+{
+   Ck_Frame f;
+
+   ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
+   ck_frame_wait(ck, &f);
+   if (!f.ready) tk_fail(ck->tk, "%s: the first frame failed with reason %u", what, f.reason);
+   ck_frame_end(&f);
+}
+
+/* A source that shows the frames of the main canvas holds one of its buffers,
+ * and the canvas draws in a buffer it never drew in whole, which its frames say
+ * with all of the output as damage: a few changes later it cycles the ones that
+ * are left, and its frames say what changed. Makes those few changes and has s
+ * told of all of them, so that the damage of what follows is what the test
+ * asks about. */
+static void
+_dmabuf_warm(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
+{
+   int i;
+
+   for (i = 0; i < 6; i++) _screen_square_drawn(top, screen, 40 + (i * 100), 700);
+   _screen_clear(top, screen);
+   _first_frame_drop(ck, s, "warm");
+}
+
+/* The frame object of f, which is done, goes: a session has one at a time, and
+ * the buffer is kept for another frame. */
+static void
+_frame_done_drop(Ck_Frame *f)
+{
+   ext_image_copy_capture_frame_v1_destroy(f->frame);
+   f->frame = NULL;
+}
+
+/* The frames of two sessions that wait for a change: a change one made the
+ * other see (a frame of a source is a change of the canvas for the sources that
+ * read it) is delivered to it first, and given back, until neither has
+ * anything. Whichever is for shared memory says so. */
+static void
+_frames_idle(Ck *ck, Ck_Session *a, Ck_Frame *fa, int a_shm, Ck_Session *b, Ck_Frame *fb,
+             int b_shm)
+{
+   int tries;
+
+   for (tries = 0; tries < 10; tries++)
+     {
+        int i;
+
+        if (a_shm) _shm_frame_begin(ck, a, fa);
+        else ck_frame_begin(ck, a, fa, WL_SHM_FORMAT_XRGB8888);
+        if (b_shm) _shm_frame_begin(ck, b, fb);
+        else ck_frame_begin(ck, b, fb, WL_SHM_FORMAT_XRGB8888);
+        for (i = 0; i < 4; i++) tk_sync(ck->tk);
+        if ((!fa->ready) && (!fb->ready) && (!fa->failed) && (!fb->failed)) return;
+        if (fa->failed || fb->failed)
+          tk_fail(ck->tk, "idle pair: a frame failed with reason %u", fa->failed ? fa->reason :
+                  fb->reason);
+        if (fa->ready) ck_frame_wait(ck, fa);
+        if (fb->ready) ck_frame_wait(ck, fb);
+        ck_frame_end(fa);
+        ck_frame_end(fb);
+     }
+   tk_fail(ck->tk, "idle pair: the sessions are still told of changes after %d tries", tries);
+}
+
+/* The frame of f again on its buffer, which holds what it was given; a client
+ * that reuses a buffer tells of what it lacks. The frame of f before is done
+ * and gone. */
+static void
+_frame_again(Ck_Session *s, Ck_Frame *f, const int32_t (*held)[4], int count)
+{
+   if (f->frame) _frame_done_drop(f);
+   f->ready = f->failed = f->damage_count = 0;
+   f->dx = f->dy = f->dw = f->dh = 0;
+   ck_frame_begin_damaged(s, f, f->buffer, held, count);
+}
+
+/* The output shows a gradient in every channel, which the dither of the GL
+ * shaders can show on, and the frame of a dmabuf, drawn by the GPU twice, is held
+ * to the one of shared memory, drawn once, pixel by pixel. */
+static void
+_dmabuf_pixels_gradient(Ck *ck, Tk_Toplevel *top, Screen *screen, Ck_Session *sd, Ck_Session *sm)
+{
+   Ck_Frame fd, fm;
+   unsigned int differing, histogram[4] = { 0, 0, 0, 0 };
+   int x, y, worst;
+
+   for (y = 0; y < screen->h; y++)
+     for (x = 0; x < screen->w; x++)
+       screen->pixels[(y * screen->w) + x] = 0xff000000 | (((x * 255) / screen->w) << 16) |
+         (((y * 255) / screen->h) << 8) | (((x + y) * 7) & 0xff);
+   _screen_repaint(top, screen, 0);
+   ck_frame_begin(ck, sd, &fd, WL_SHM_FORMAT_XRGB8888);
+   _shm_frame_begin(ck, sm, &fm);
+   ck_frame_wait(ck, &fd);
+   ck_frame_wait(ck, &fm);
+   if ((!fd.ready) || (!fm.ready))
+     tk_fail(ck->tk, "dmabuf-gradient: dmabuf frame ready %d (%u), shm frame ready %d (%u)",
+             fd.ready, fd.reason, fm.ready, fm.reason);
+   worst = _frames_compare(&fd, &fm, &differing);
+   for (y = 0; y < fd.h; y++)
+     for (x = 0; x < fd.w; x++)
+       {
+          uint32_t a = ck_pixel(&fd, x, y), b = ck_pixel(&fm, x, y);
+          int shift, w = 0;
+
+          for (shift = 0; shift < 24; shift += 8)
+            {
+               int d = (int)((a >> shift) & 0xff) - (int)((b >> shift) & 0xff);
+
+               if (d < 0) d = -d;
+               if (d > w) w = d;
+            }
+          histogram[(w > 3) ? 3 : w]++;
+       }
+   printf(PROG ": dmabuf-gradient: against the shared memory frame of a gradient, %u of %d pixels "
+          "differ, by at most %d in a channel (by 0: %u, 1: %u, 2: %u, more: %u)\n", differing,
+          fd.w * fd.h, worst, histogram[0], histogram[1], histogram[2], histogram[3]);
+   if (worst > CK_CHANNEL_SLACK)
+     tk_fail(ck->tk, "dmabuf-gradient: the dmabuf frame differs from the shm frame by %d in a "
+             "channel", worst);
+   ck_frame_end(&fd);
+   ck_frame_end(&fm);
+}
+
+/* The dmabuf frame of the output holds what the canvas shows, as what the
+ * test asks E for says, and what the frame of shared memory of the same
+ * output holds, within what the second draw of the GPU changes. */
+static void
+_dmabuf_pixels(Ck *ck, Tk_Toplevel *top, Screen *screen)
+{
+   Ck_Session sd, sm;
+   Ck_Frame fd, fm;
+   unsigned int differing;
+   int worst, i, gx, gy;
+
+   _screen_clear(top, screen);
+   for (i = 0; i < 3; i++) _screen_square_drawn(top, screen, _squares[i].x, _squares[i].y);
+   ck_session_output(ck, &sd, ctx.output, 0);
+   ck_session_output(ck, &sm, ctx.output, 0);
+   ck_frame_begin(ck, &sd, &fd, WL_SHM_FORMAT_XRGB8888);
+   _shm_frame_begin(ck, &sm, &fm);
+   ck_frame_wait(ck, &fd);
+   ck_frame_wait(ck, &fm);
+   if (!fd.ready) tk_fail(ck->tk, "dmabuf-pixels: the frame failed with reason %u", fd.reason);
+   if (!fm.ready) tk_fail(ck->tk, "dmabuf-pixels: the shm frame failed with reason %u", fm.reason);
+   _model_check(ck, screen, &fd, 0, 0, 3, "dmabuf-pixels");
+   /* What the screen says of the same frame, read by E. */
+   for (gy = 0; gy < 12; gy++)
+     for (gx = 0; gx < 16; gx++)
+       {
+          int x = (gx * (fd.w - 1)) / 15, y = (gy * (fd.h - 1)) / 11;
+
+          if (!ck_pixel_is(ck, ck_pixel(&fd, x, y), _screen_pixel(x, y)))
+            tk_fail(ck->tk, "dmabuf-pixels: the frame has %#x at %d,%d, E reads %#x",
+                    ck_pixel(&fd, x, y), x, y, _screen_pixel(x, y));
+       }
+   worst = _frames_compare(&fd, &fm, &differing);
+   printf(PROG ": dmabuf-pixels: against the shared memory frame, %u of %d pixels differ, by at "
+          "most %d in a channel\n", differing, fd.w * fd.h, worst);
+   if (worst > CK_CHANNEL_SLACK)
+     tk_fail(ck->tk, "dmabuf-pixels: the dmabuf frame differs from the shm frame by %d in a "
+             "channel", worst);
+   ck_frame_end(&fd);
+   ck_frame_end(&fm);
+   _dmabuf_pixels_gradient(ck, top, screen, &sd, &sm);
+   ext_image_copy_capture_session_v1_destroy(sd.session);
+   ext_image_copy_capture_session_v1_destroy(sm.session);
+}
+
+/* A reused buffer is written where the output changed since the last frame
+ * and nowhere else: the rest of it keeps what the client left there. */
+static void
+_dmabuf_damage(Ck *ck, Tk_Toplevel *top, Screen *screen)
+{
+   Ck_Session s;
+   Ck_Frame f;
+   int x, y;
+
+   _screen_clear(top, screen);
+   ck_session_output(ck, &s, ctx.output, 0);
+   _first_frame_drop(ck, &s, "dmabuf-damage");
+   _dmabuf_warm(ck, &s, top, screen);
+   ck_frame_begin(ck, &s, &f, WL_SHM_FORMAT_XRGB8888);
+   _screen_square(top, screen, _squares[0].x, _squares[0].y);
+   ck_frame_wait(ck, &f);
+   if (!f.ready) tk_fail(ck->tk, "dmabuf-damage: the first frame failed with reason %u", f.reason);
+   _model_check(ck, screen, &f, 0, 0, 1, "dmabuf-damage first");
+
+   ck_dmabuf_fill_rect(ck, &f, 0, 0, f.w, f.h, SENTINEL_DMABUF);
+   _frame_again(&s, &f, NULL, 0);
+   tk_sync(ck->tk);
+   if (f.ready || f.failed)
+     tk_fail(ck->tk, "dmabuf-damage: ready %d failed %d with nothing changed", f.ready, f.failed);
+   _screen_square(top, screen, _squares[1].x, _squares[1].y);
+   ck_frame_wait(ck, &f);
+   if (!f.ready) tk_fail(ck->tk, "dmabuf-damage: the second frame failed with reason %u", f.reason);
+   if ((f.damage_count < 1) || (f.dx > _squares[1].x) || (f.dy > _squares[1].y) ||
+       ((f.dx + f.dw) < (_squares[1].x + SQUARE_SIZE)) ||
+       ((f.dy + f.dh) < (_squares[1].y + SQUARE_SIZE)) || ((f.dw >= f.w) && (f.dh >= f.h)))
+     tk_fail(ck->tk, "dmabuf-damage: the damage is %d,%d %dx%d of a %dx%d output, for a square at "
+             "%d,%d", f.dx, f.dy, f.dw, f.dh, f.w, f.h, _squares[1].x, _squares[1].y);
+   /* The canvas draws in tiles, so a few pixels past the damage can be written, with
+    * what the output shows there; the rest is as the client left it. */
+   for (y = 0; y < f.h; y++)
+     for (x = 0; x < f.w; x++)
+       {
+          int inside = (x >= f.dx) && (x < f.dx + f.dw) && (y >= f.dy) && (y < f.dy + f.dh);
+          int near = (x >= f.dx - DAMAGE_TILE) && (x < f.dx + f.dw + DAMAGE_TILE) &&
+            (y >= f.dy - DAMAGE_TILE) && (y < f.dy + f.dh + DAMAGE_TILE);
+          uint32_t got = ck_pixel(&f, x, y);
+          uint32_t shown = _model_pixel(screen, 2, x, y);
+
+          if (inside ? ck_pixel_is(ck, got, shown) :
+              (ck_pixel_is(ck, got, SENTINEL_DMABUF) || (near && ck_pixel_is(ck, got, shown))))
+            continue;
+          tk_fail(ck->tk, "dmabuf-damage: %#x at %d,%d, %s the damage %d,%d %dx%d, the output "
+                  "shows %#x, the client left %#x", got, x, y, inside ? "inside" : "outside",
+                  f.dx, f.dy, f.dw, f.dh, shown, SENTINEL_DMABUF);
+       }
+   ck_frame_end(&f);
+   ext_image_copy_capture_session_v1_destroy(s.session);
+}
+
+/* Three buffers are cycled over six changes: each frame is right, though the
+ * buffer it is drawn in last had the frame three before, and the client says
+ * only what that buffer lacks. */
+static void
+_dmabuf_three_buffers(Ck *ck, Tk_Toplevel *top, Screen *screen)
+{
+   Ck_Session s;
+   Ck_Frame f[3];
+   int n;
+
+   _screen_clear(top, screen);
+   ck_session_output(ck, &s, ctx.output, 0);
+   _first_frame_drop(ck, &s, "dmabuf-three");
+   for (n = 0; n < DMABUF_SQUARES; n++)
+     {
+        Ck_Frame *buf = &f[n % 3];
+        char what[32];
+
+        if (n < 3)
+          ck_frame_begin(ck, &s, buf, WL_SHM_FORMAT_XRGB8888);
+        else
+          {
+             int32_t held[2][4];
+             int i;
+
+             /* It lacks the two changes before this one. */
+             for (i = 0; i < 2; i++)
+               {
+                  const Square *q = &_squares[n - 2 + i];
+
+                  held[i][0] = q->x;
+                  held[i][1] = q->y;
+                  held[i][2] = SQUARE_SIZE;
+                  held[i][3] = SQUARE_SIZE;
+                  ck_dmabuf_fill_rect(ck, buf, q->x, q->y, SQUARE_SIZE, SQUARE_SIZE,
+                                      SENTINEL_DMABUF);
+               }
+             _frame_again(&s, buf, held, 2);
+          }
+        _screen_square(top, screen, _squares[n].x, _squares[n].y);
+        ck_frame_wait(ck, buf);
+        snprintf(what, sizeof(what), "dmabuf-three %d", n);
+        if (!buf->ready) tk_fail(ck->tk, "%s: the frame failed with reason %u", what, buf->reason);
+        _model_check(ck, screen, buf, 0, 0, n + 1, what);
+        _frame_done_drop(buf);
+     }
+   for (n = 0; n < 3; n++)
+     {
+        /* ck_frame_end() with the frame gone: the buffer, and what it is made of. */
+        wl_buffer_destroy(f[n].buffer);
+        gbm_bo_destroy(f[n].bo);
+        free(f[n].pixels);
+     }
+   ext_image_copy_capture_session_v1_destroy(s.session);
+}
+
+/* A session of each kind on the output: every change reaches both, and the
+ * two frames hold the same. */
+static void
+_dmabuf_and_shm(Ck *ck, Tk_Toplevel *top, Screen *screen)
+{
+   Ck_Session sd, sm;
+   int n;
+
+   _screen_clear(top, screen);
+   ck_session_output(ck, &sd, ctx.output, 0);
+   ck_session_output(ck, &sm, ctx.output, 0);
+   _first_frame_drop(ck, &sd, "dmabuf-and-shm");
+   ck->dmabuf_frames = 0;
+   _first_frame_drop(ck, &sm, "dmabuf-and-shm");
+   ck->dmabuf_frames = 1;
+   for (n = 0; n < 3; n++)
+     {
+        Ck_Frame fd, fm;
+        unsigned int differing;
+        int worst;
+        char what[32];
+
+        _frames_idle(ck, &sd, &fd, 0, &sm, &fm, 1);
+        _screen_square(top, screen, _squares[n].x, _squares[n].y);
+        ck_frame_wait(ck, &fd);
+        ck_frame_wait(ck, &fm);
+        snprintf(what, sizeof(what), "dmabuf-and-shm %d", n);
+        if (!fd.ready)
+          tk_fail(ck->tk, "%s: the dmabuf frame failed with reason %u", what, fd.reason);
+        if (!fm.ready) tk_fail(ck->tk, "%s: the shm frame failed with reason %u", what, fm.reason);
+        _model_check(ck, screen, &fd, 0, 0, n + 1, what);
+        ck->dmabuf_frames = 0;
+        snprintf(what, sizeof(what), "dmabuf-and-shm %d shm", n);
+        _model_check(ck, screen, &fm, 0, 0, n + 1, what);
+        ck->dmabuf_frames = 1;
+        worst = _frames_compare(&fd, &fm, &differing);
+        if (worst > CK_CHANNEL_SLACK)
+          tk_fail(ck->tk, "%s: the frames differ by %d in a channel (%u pixels)", what, worst,
+                  differing);
+        ck_frame_end(&fd);
+        ck_frame_end(&fm);
+     }
+   ext_image_copy_capture_session_v1_destroy(sd.session);
+   ext_image_copy_capture_session_v1_destroy(sm.session);
+}
+#endif
+
+#ifdef CK_WITH_DMABUF
+/* The frame of an output of its own: s is a session of the second output, at
+ * 200,200 of the canvas, and what is painted at 300,300 of the canvas is at
+ * 100,100 of its frames and not of those of the first output. */
+static void
+_dmabuf_two_outputs(Ck *ck, Tk_Toplevel *top, Screen *screen, Ck_Session *s,
+                    struct wl_output *first_output)
+{
+   Ck_Session first;
+   Ck_Frame f, g;
+
+   _screen_clear(top, screen);
+   ck_session_output(ck, &first, first_output, 0);
+   _first_frame_drop(ck, &first, "dmabuf-two-outputs");
+   ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
+   ck_frame_wait(ck, &f);
+   if (!f.ready) tk_fail(ck->tk, "dmabuf-two-outputs: a frame failed with reason %u", f.reason);
+   ck_frame_end(&f);
+
+   _frames_idle(ck, s, &f, 0, &first, &g, 0);
+   _screen_square(top, screen, _squares[0].x, _squares[0].y);
+   ck_frame_wait(ck, &f);
+   ck_frame_wait(ck, &g);
+   if (!f.ready) tk_fail(ck->tk, "dmabuf-two-outputs: the second output failed with reason %u",
+                         f.reason);
+   if (!g.ready) tk_fail(ck->tk, "dmabuf-two-outputs: the first output failed with reason %u",
+                         g.reason);
+   if ((f.w != 400) || (f.h != 300))
+     tk_fail(ck->tk, "dmabuf-two-outputs: the second output is %dx%d", f.w, f.h);
+   _model_check(ck, screen, &f, 200, 200, 1, "dmabuf-two-outputs second");
+   _model_check(ck, screen, &g, 0, 0, 1, "dmabuf-two-outputs first");
+   if ((f.dx > 100) || (f.dy > 100) || ((f.dx + f.dw) < (100 + SQUARE_SIZE)) ||
+       ((f.dy + f.dh) < (100 + SQUARE_SIZE)))
+     tk_fail(ck->tk, "dmabuf-two-outputs: the damage of the second output is %d,%d %dx%d, for a "
+             "square at 100,100 of it", f.dx, f.dy, f.dw, f.dh);
+   ck_frame_end(&f);
+   ck_frame_end(&g);
+   ext_image_copy_capture_session_v1_destroy(first.session);
+}
+#endif
+
+#ifdef CK_WITH_DMABUF
+#define MANY_ZONES 5
+#define MANY_ZONE_W 150
+#define MANY_ZONE_H 150
+#define MANY_FLUSH 4
+
+/* Commits a square at sx,sy and waits for E to have drawn it, as
+ * _screen_square_drawn() does, but fails when E does not rather than waiting
+ * for ever: E that cannot render has the frame callback undone. */
+static void
+_screen_square_deadline(Tk_Toplevel *top, Screen *screen, int sx, int sy, const char *what)
+{
+   struct wl_surface *surface = tk_toplevel_surface(top);
+   double end = tk_now() + tk_wait_seconds();
+   int done = 0;
+
+   _screen_square(top, screen, sx, sy);
+   wl_callback_add_listener(wl_surface_frame(surface), &_frame_listener, &done);
+   wl_surface_commit(surface);
+   while (!done)
+     {
+        tk_sync(ctx.tk);
+        if (tk_now() > end) tk_fail(ctx.tk, "%s: E drew nothing in %d seconds", what,
+                                    tk_wait_seconds());
+     }
+}
+
+/* How many buffers of the canvas of E are held by the listeners of E. */
+static unsigned int
+_held_get(void)
+{
+   ctx.answered = 0;
+   wl_test_get_held_frames(ctx.tester);
+   tk_sync(ctx.tk);
+   if (!ctx.answered) tk_fail(ctx.tk, "no answer to get_held_frames");
+   return ctx.held;
+}
+
+/* Changes the screen at an offset of the zone of output i, which is inside it
+ * alone and inside the first output, and has the frame of the session of i. */
+static void
+_many_change(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen, int i, int offset)
+{
+   Ck_Frame f;
+   unsigned int held;
+   int zx = 20 + ((i - 1) * 180), x = zx + 10 + offset, y = 450;
+
+   _screen_square_deadline(top, screen, x, y, "many outputs");
+   ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
+   ck_frame_wait(ck, &f);
+   if (!f.ready)
+     tk_fail(ck->tk, "many outputs: the frame of output %d failed with %u", i, f.reason);
+   if (!ck_pixel_is(ck, ck_pixel(&f, x - zx + 16, 50 + 16), GREEN))
+     tk_fail(ck->tk, "many outputs: output %d has %#x in the square", i,
+             ck_pixel(&f, x - zx + 16, 50 + 16));
+   ck_frame_end(&f);
+   /* Whatever the outputs show, the one newest buffer is all that is held. */
+   held = _held_get();
+   if (held > 1)
+     tk_fail(ck->tk, "many outputs: %u buffers of the canvas are held after a change of output %d",
+             held, i);
+}
+
+/* Many outputs are captured at once, and a change is made in one of them at a
+ * time: each session gets its frame, and E keeps drawing. A source that kept
+ * the buffer of the last frame told of in its zone would keep one buffer per
+ * output that stays idle, and with a few outputs the canvas, which has four,
+ * could not draw any more. The zones stay: it is the
+ * last case. */
+static void
+_dmabuf_many_outputs(Tk_Toplevel *top, Screen *screen)
+{
+   struct wl_registry *registry;
+   Outputs outputs = { { 0 }, 0 };
+   Ck_Session s[MANY_ZONES + 1];
+   Ck_Frame f;
+   Ck ck;
+   Tk *tk = tk_connect(PROG);
+   int i, j, round;
+
+   ck_init(&ck, tk);
+   _screen_clear(top, screen);
+   for (i = 0; i < MANY_ZONES; i++)
+     wl_test_zone_add(ctx.tester, 20 + (i * 180), 400, MANY_ZONE_W, MANY_ZONE_H);
+   tk_sync(ctx.tk);
+   registry = wl_display_get_registry(tk_display(tk));
+   wl_registry_add_listener(registry, &_registry_listener, &outputs);
+   tk_sync(tk);
+   if (outputs.count != (MANY_ZONES + 1))
+     tk_fail(tk, "many outputs: %d outputs, wanted %d", outputs.count, MANY_ZONES + 1);
+   for (i = 0; i <= MANY_ZONES; i++)
+     {
+        ck_session_output(&ck, &s[i], wl_registry_bind(registry, outputs.names[i],
+                                                       &wl_output_interface, 4), 0);
+        ck_frame_begin(&ck, &s[i], &f, WL_SHM_FORMAT_XRGB8888);
+        ck_frame_wait(&ck, &f);
+        if (!f.ready) tk_fail(tk, "many outputs: the first frame of output %d failed with %u", i,
+                              f.reason);
+        ck_frame_end(&f);
+     }
+
+   for (round = 0; round < 2; round++)
+     for (i = 1; i < MANY_ZONES; i++)
+       {
+          _many_change(&ck, &s[i], top, screen, i, round * 40);
+          for (j = 0; j < MANY_FLUSH; j++)
+            _many_change(&ck, &s[MANY_ZONES], top, screen, MANY_ZONES, (j % 3) * 40);
+       }
+   /* Each output, idle for a while, tells of a change once more. */
+   for (i = 1; i <= MANY_ZONES; i++) _many_change(&ck, &s[i], top, screen, i, 80);
+   for (i = 0; i <= MANY_ZONES; i++) ext_image_copy_capture_session_v1_destroy(s[i].session);
+   tk_disconnect(tk);
+}
+#endif
+
 /* A second output, made with a zone, is captured; when it goes, the session
  * is stopped, and a frame asked of it then fails with that reason. */
 static void
@@ -1007,7 +1612,7 @@ _removed(Tk_Toplevel *top, Screen *screen)
         int x = i ? 350 : 50;
         uint32_t want = _screen_pixel(200 + x, 250);
 
-        if (ck_pixel(&f, x, 50) != want)
+        if (!ck_pixel_is(&ck, ck_pixel(&f, x, 50), want))
           tk_fail(tk, "removed: the second output has %#x at %d,50, the canvas %#x at %d,250",
                   ck_pixel(&f, x, 50), x, want, 200 + x);
         if (want != (i ? RIGHT : LEFT))
@@ -1015,6 +1620,11 @@ _removed(Tk_Toplevel *top, Screen *screen)
                   i ? RIGHT : LEFT);
      }
    ck_frame_end(&f);
+#ifdef CK_WITH_DMABUF
+   if (ck.dmabuf_frames)
+     _dmabuf_two_outputs(&ck, top, screen, &s,
+                         wl_registry_bind(registry, outputs.names[0], &wl_output_interface, 4));
+#endif
    _idle_frame(&ck, &s, &f, NULL, 0);
    wl_test_output_remove(ctx.tester, 1);
    tk_sync(ctx.tk);
@@ -1040,13 +1650,61 @@ _removed(Tk_Toplevel *top, Screen *screen)
    tk_disconnect(tk);
 }
 
+#ifdef CK_WITH_DMABUF
+#define FRAMES_ARE_DMABUF(ck) ((ck)->dmabuf_frames)
+#else
+#define FRAMES_ARE_DMABUF(ck) 0
+#endif
+
+/* The pixels E shows of the screen at a grid of the output, as the frame
+ * says of them: all of them as the screen was, which is E's own idea of the
+ * output, read with get_pixel. */
+static void
+_screen_grid_check(Ck *ck, const Ck_Frame *f, const char *what)
+{
+   int gx, gy;
+
+   for (gy = 0; gy < 12; gy++)
+     for (gx = 0; gx < 16; gx++)
+       {
+          int x = (gx * (f->w - 1)) / 15, y = (gy * (f->h - 1)) / 11;
+
+          if (!ck_pixel_is(ck, ck_pixel(f, x, y), _screen_pixel(x, y)))
+            tk_fail(ck->tk, "%s: the frame has %#x at %d,%d, E reads %#x", what,
+                    ck_pixel(f, x, y), x, y, _screen_pixel(x, y));
+       }
+}
+
+/* Reads the grid of the screen until it does not change from one read to the
+ * next: after the output was resized E draws the canvas more than once before
+ * it shows what it will, and reading the screen is one of the draws. */
+static void
+_screen_settle(Ck *ck)
+{
+   uint32_t last[16 * 12], now[16 * 12];
+   int gx, gy, tries;
+
+   memset(last, 0, sizeof(last));
+   for (tries = 0; tries < 20; tries++)
+     {
+        for (gy = 0; gy < 12; gy++)
+          for (gx = 0; gx < 16; gx++)
+            now[(gy * 16) + gx] = _screen_pixel((gx * (ctx.mode_w - 64 - 1)) / 15,
+                                                (gy * (ctx.mode_h - 48 - 1)) / 11);
+        if (!memcmp(last, now, sizeof(last))) return;
+        memcpy(last, now, sizeof(last));
+        tk_sync(ck->tk);
+     }
+   tk_fail(ck->tk, "resize: the screen is still changing after %d reads", tries);
+}
+
 /* A pending frame fails when the output changes size, and the session then
  * works at the new size. */
 static void
 _resize(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
 {
    Ck_Frame f;
-   int done = s->done, w = ctx.mode_w - 64, h = ctx.mode_h - 48;
+   int done = s->done, w = ctx.mode_w - 64, h = ctx.mode_h - 48, x, y;
 
    _screen_repaint(top, screen, 0);
    ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
@@ -1063,13 +1721,26 @@ _resize(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
      tk_fail(ck->tk, "resize: E would not resize the output to %dx%d", w, h);
 
    ck_frame_wait(ck, &f);
-   /* The GL canvas can draw the new size before E tells the source of it:
-    * the frame is then one of the old size, which its buffer fits, and the
-    * session is told of the new size after it. Where E draws in memory the
-    * source is told first, and the frame always fails. */
-   if ((!(getenv("E_TEST_ENGINE") && f.ready)) &&
-       ((!f.failed) ||
-        (f.reason != EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS)))
+   printf(PROG ": resize: the pending frame: ready %d failed %d reason %u\n", f.ready, f.failed,
+          f.reason);
+   if (f.ready)
+     {
+        /* The GL canvas can draw the new size before E tells the source of it,
+         * and a frame of the old size drawn before the resize is then a frame
+         * the buffer fits: it holds what the screen showed. */
+        if ((!getenv("E_TEST_ENGINE")) || FRAMES_ARE_DMABUF(ck))
+          tk_fail(ck->tk, "resize: the pending frame was ready");
+        if ((f.w != ctx.mode_w) || (f.h != ctx.mode_h))
+          tk_fail(ck->tk, "resize: the pending frame that was ready is %dx%d, not %dx%d", f.w,
+                  f.h, ctx.mode_w, ctx.mode_h);
+        for (y = 0; y < f.h; y++)
+          for (x = 0; x < f.w; x++)
+            if (!ck_pixel_is(ck, ck_pixel(&f, x, y), (x < screen->w / 2) ? LEFT : RIGHT))
+              tk_fail(ck->tk, "resize: the pending frame has %#x at %d,%d", ck_pixel(&f, x, y),
+                      x, y);
+     }
+   else if ((!f.failed) ||
+            (f.reason != EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS))
      tk_fail(ck->tk, "resize: the pending frame: ready %d failed %d reason %u", f.ready,
              f.failed, f.reason);
    ck_frame_end(&f);
@@ -1077,19 +1748,29 @@ _resize(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
    if ((s->w != w) || (s->h != h))
      tk_fail(ck->tk, "resize: the session is %dx%d, wanted %dx%d", s->w, s->h, w, h);
 
+   _screen_settle(ck);
    ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
    ck_frame_wait(ck, &f);
    if (!f.ready) tk_fail(ck->tk, "resize: a frame of the new size failed: %u", f.reason);
+   if ((f.w != w) || (f.h != h))
+     tk_fail(ck->tk, "resize: the frame is %dx%d, wanted %dx%d", f.w, f.h, w, h);
+   _screen_grid_check(ck, &f, "resize");
    ck_frame_end(&f);
 }
 
 /* Not a test, and not run by meson: E_TEST_CAPTURE_ONLY=bench has the output
  * captured BENCH_FRAMES times while a client changes a square of it before
  * each, and tells how long a frame took from its request to its being
- * ready, and how many frames E drew for each. */
+ * ready, and how many frames E drew for each. A frame gets a buffer of its
+ * own, allocated within the time measured, unless E_TEST_CAPTURE_BENCH_REUSE=1:
+ * then one buffer serves every frame, as a capturer that keeps its buffers
+ * does, and the client tells no damage of it. With E_TEST_CAPTURE_DMABUF=1
+ * (a build with dmabuf) the buffers are dmabufs, which are not read back: the
+ * time is that of E's. */
 static void
 _bench(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
 {
+   const int reuse = (getenv("E_TEST_CAPTURE_BENCH_REUSE") != NULL);
    double total = 0.0, start;
    unsigned int before;
    Ck_Frame f;
@@ -1097,8 +1778,9 @@ _bench(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
 
    _screen_repaint(top, screen, 0);
    ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
-   ck_frame_wait(ck, &f);
-   ck_frame_end(&f);
+   ck_frame_wait_done(ck, &f);
+   if (!f.ready) tk_fail(ck->tk, "bench: the first frame failed with reason %u", f.reason);
+   if (!reuse) ck_frame_end(&f);
    before = _frames_count(0);
    start = tk_now();
    for (i = 0; i < BENCH_FRAMES; i++)
@@ -1107,11 +1789,18 @@ _bench(Ck *ck, Ck_Session *s, Tk_Toplevel *top, Screen *screen)
 
         _screen_square_drawn(top, screen, (i * 37) % (screen->w - (2 * SQUARE_SIZE)), CHURN_Y);
         asked = tk_now();
-        ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
-        ck_frame_wait(ck, &f);
+        if (reuse)
+          {
+             ext_image_copy_capture_frame_v1_destroy(f.frame);
+             f.ready = f.failed = f.damage_count = 0;
+             ck_frame_begin_damaged(s, &f, f.buffer, NULL, 0);
+          }
+        else
+          ck_frame_begin(ck, s, &f, WL_SHM_FORMAT_XRGB8888);
+        ck_frame_wait_done(ck, &f);
         if (!f.ready) tk_fail(ck->tk, "bench: frame %d failed with reason %u", i, f.reason);
         total += tk_now() - asked;
-        ck_frame_end(&f);
+        if (!reuse) ck_frame_end(&f);
      }
    printf(PROG ": bench %dx%d: %.3f ms from request to ready, %.3f ms per loop, "
           "%.2f frames drawn per frame captured\n", s->w, s->h, (total * 1000.0) / BENCH_FRAMES,
@@ -1151,10 +1840,40 @@ main(void)
    if (resize_only)
      {
         _resize(&ck, &s, top, &screen);
+#ifdef CK_WITH_DMABUF
+        ck_dmabuf_fini();
+#endif
         printf(PROG ": ok\n");
         tk_disconnect(tk);
         return 0;
      }
+#ifdef CK_WITH_DMABUF
+   /* Frames the GPU draws into dmabufs of the capturer's: the cases that are
+    * about shared memory (what is left of a buffer the client damaged, its
+    * stride, its pool) are those of the run without. */
+   if (ck.dmabuf_frames)
+     {
+        _constraints(&ck, &s);
+        _first(&ck, &s, top, &screen, &f);
+        _dmabuf_warm(&ck, &s, top, &screen);
+        _idle_and_change(&ck, &s, top, &screen);
+        _dmabuf_pixels(&ck, top, &screen);
+        _dmabuf_damage(&ck, top, &screen);
+        _dmabuf_three_buffers(&ck, top, &screen);
+        _dmabuf_and_shm(&ck, top, &screen);
+        _dmabuf_warm(&ck, &s, top, &screen);
+        _two_sessions(&ck, &s, top, &screen);
+        _lost_change(&ck, top, &screen);
+        _changed_unasked(&ck, &s, top, &screen);
+        _churn(&ck, &s, top, &screen);
+        _removed(top, &screen);
+        _dmabuf_many_outputs(top, &screen);
+        ck_dmabuf_fini();
+        printf(PROG ": ok\n");
+        tk_disconnect(tk);
+        return 0;
+     }
+#endif
    _constraints(&ck, &s);
    _first(&ck, &s, top, &screen, &f);
    _idle_and_change(&ck, &s, top, &screen);

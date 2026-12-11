@@ -190,11 +190,20 @@ EINTERN Eina_Bool e_comp_canvas_frame_pixels_read(const E_Comp_Canvas_Frame *fra
  * when the last hold on it ends.
  *
  * The canvas has few buffers (four with Mesa) and stops rendering while all
- * of them are held: what changes meanwhile is drawn, in one frame, when one
- * comes back. Hold a frame for as long as it is being read, not for as long
- * as it is shown. */
+ * of them are held, with nothing to tell its holders: what changes meanwhile
+ * is drawn, in one frame, when one comes back. Hold a frame for as long as it
+ * is being read. A consumer that keeps a frame for what it shows of it, the
+ * output sources of capture, which show the last render on a canvas of their
+ * own, is safe only because all of them hold the one buffer, the newest: each
+ * moves to the buffer of every render the listener is told of, whatever its
+ * zone, since a buffer holds the whole canvas, and lets go of the one before.
+ * A consumer that held the buffer of the last frame of its own zone would hold
+ * one buffer for each zone that stays idle. */
 E_API E_Comp_Canvas_Frame_Hold *e_comp_canvas_frame_hold(const E_Comp_Canvas_Frame *frame);
 E_API void e_comp_canvas_frame_release(E_Comp_Canvas_Frame_Hold *hold);
+/* How many buffers of the canvas are held, for the tests of the contract above:
+ * one hold covers the frames of a render. */
+E_API unsigned int e_comp_canvas_frame_holds_get(void);
 
 /* the following functions are used for adjusting root window coordinates
  * to/from canvas coordinates.

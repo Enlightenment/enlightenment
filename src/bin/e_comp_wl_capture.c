@@ -383,7 +383,9 @@ _e_comp_wl_capture_target_find(E_Comp_Wl_Capture_Source *source, struct wl_resou
 
    EINA_LIST_FOREACH(source->targets, l, target)
      if (target->buffer == buffer) return target;
-   if ((!dmabuf) || (!source->canvas)) return NULL;
+   if (!dmabuf) return NULL;
+   if ((!source->canvas) && source->funcs->canvas_need) source->funcs->canvas_need(source->impl);
+   if (!source->canvas) return NULL;
    memset(&import, 0, sizeof(import));
    import.modifier = dmabuf->attributes.modifier[0];
    import.format = dmabuf->attributes.format;

@@ -325,6 +325,32 @@ if dep_gbm.found()
         timeout: 120,
       )
     endforeach
+    # The output cases again with the frames dmabufs of the capturer's, and the
+    # ones of the dmabuf frames alone: one buffer reused, three cycled, a session
+    # of each kind, two outputs, and an output resized. The same executable is
+    # the bench of the output (E_TEST_CAPTURE_ONLY=bench, by hand).
+    output_dmabuf_exe = executable('test_wl_capture_output_dmabuf_frames',
+      ['test_capture_output.c', tk_src, test_proto_src],
+      c_args: ['-DCK_WITH_DMABUF'],
+      dependencies: [dependency('wayland-client'), dep_gbm],
+    )
+    foreach variant: [['wl-capture-output-dmabuf-frames', {}],
+                      ['wl-capture-output-resize-dmabuf-frames', {'E_TEST_CAPTURE_ONLY': 'resize'}]]
+      env = environment({'E_TEST_COMPOSITOR': e_test_compositor,
+                         'E_TEST_GL_OFFSCREEN': gl_offscreen,
+                         'E_TEST_CAPTURE_DMABUF': '1'})
+      foreach k, v: variant[1]
+        env.set(k, v)
+      endforeach
+      test(variant[0],
+        run_gl,
+        args: [output_dmabuf_exe],
+        env: env,
+        suite: 'gl',
+        is_parallel: false,
+        timeout: 120,
+      )
+    endforeach
     test('wl-capture-dmabuf',
       run_gl,
       args: [capture_dmabuf_exe],

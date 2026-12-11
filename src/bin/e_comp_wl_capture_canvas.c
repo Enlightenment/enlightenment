@@ -155,6 +155,23 @@ e_comp_wl_capture_canvas_resize(E_Comp_Wl_Capture_Canvas *canvas, int w, int h)
 }
 
 #ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
+EINTERN Eina_Bool
+e_comp_wl_capture_canvas_dmabuf_offer(E_Comp_Wl_Capture_Source *source)
+{
+   uint64_t *modifiers = NULL;
+   unsigned int count = 0;
+   dev_t device;
+
+   if ((!e_comp->gl) || (!ecore_evas_data_get(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN)) ||
+       (!ecore_evas_gl_drm_node_get(e_comp->ee, &device)) ||
+       (!ecore_evas_gl_drm_target_modifiers_get(e_comp->ee, DMABUF_FORMAT_XRGB8888, &modifiers,
+                                                &count)))
+     return EINA_FALSE;
+   e_comp_wl_capture_source_dmabuf_set(source, device, modifiers, count);
+   free(modifiers);
+   return EINA_TRUE;
+}
+
 EINTERN Ecore_Evas *
 e_comp_wl_capture_canvas_ee_get(const E_Comp_Wl_Capture_Canvas *canvas)
 {
