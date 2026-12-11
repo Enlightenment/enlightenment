@@ -763,6 +763,10 @@ main(int argc, char **argv)
    TS("E_Theme Init Done");
    _e_main_shutdown_push(e_theme_shutdown);
 
+   TS("E_Crumbs Init");
+   e_crumbs_init();
+   _e_main_shutdown_push(e_crumbs_shutdown);
+
    TS("E_Moveresize Init");
    e_moveresize_init();
    TS("E_Moveresize Init Done");

@@ -18,6 +18,7 @@
 #include "e_pointer.h"
 #include "e_config.h"
 #include "e_config_data.h"
+#include "e_crumbs.h"
 #include "e_menu.h"
 #include "e_icon.h"
 #include "e_flowlayout.h"
