@@ -392,6 +392,63 @@ _nested(Env *env)
    _win_del(&win);
 }
 
+/* A tree captured in a buffer whose rows are longer than its pixels, as a
+ * capturer that aligns its rows has: what the software canvas draws in place
+ * must leave the bytes after the pixels as they were, and the change of a
+ * subsurface, told by the compositor alone, must reach the same buffer. */
+#define PADDING 0xa5
+#define PADDING_BYTES 32
+
+static void
+_padded_expect(Env *env, const Ck_Frame *f, uint32_t sub_color, const char *what)
+{
+   const uint8_t *rows = (const uint8_t *)f->pixels;
+   int y, i;
+
+   _expect(env, f, 20, 20, sub_color, what);
+   _expect(env, f, 5, 5, RED, what);
+   _expect(env, f, SIZE - 5, SIZE - 5, RED, what);
+   for (y = 0; y < f->h; y++)
+     for (i = SIZE * 4; i < f->stride; i++)
+       if (rows[((size_t)y * f->stride) + i] != PADDING)
+         tk_fail(env->tk, "%s: byte %d of row %d, after its pixels, is %#x: not left alone",
+                 what, i, y, rows[((size_t)y * f->stride) + i]);
+}
+
+static void
+_padded(Env *env)
+{
+   static const int32_t whole[1][4] = { { 0, 0, SIZE, SIZE } };
+   Ck_Frame f = { .w = SIZE, .h = SIZE, .stride = (SIZE * 4) + PADDING_BYTES };
+   Win win;
+   Sub sub;
+
+   _win_new(&win, env, "ck.tree.padded", RED);
+   _win_session(&win, "ck.tree.padded");
+   _sub_new(&sub, env, win.surface, 10, 10, 50, 50, GREEN);
+   wl_surface_commit(win.surface);
+   f.buffer = ck_shm_buffer(&env->ck, SIZE, SIZE, f.stride, WL_SHM_FORMAT_ARGB8888, &f.pixels,
+                            NULL);
+   memset(f.pixels, PADDING, (size_t)f.stride * f.h);
+   ck_frame_begin_damaged(&win.session, &f, f.buffer, whole, 1);
+   ck_frame_wait_done(&env->ck, &f);
+   if (!f.ready) tk_fail(env->tk, "padded: the frame failed with reason %u", f.reason);
+   _padded_expect(env, &f, GREEN, "padded: first frame");
+
+   _paint(env, sub.surface, 50, 50, BLUE, BLUE);
+   wl_surface_commit(win.surface);
+   ext_image_copy_capture_frame_v1_destroy(f.frame);
+   f.ready = f.failed = f.damage_count = 0;
+   ck_frame_begin_damaged(&win.session, &f, f.buffer, NULL, 0);
+   ck_frame_wait_done(&env->ck, &f);
+   if (!f.ready) tk_fail(env->tk, "padded: the frame failed with reason %u", f.reason);
+   _padded_expect(env, &f, BLUE, "padded: the subsurface changed");
+
+   ck_frame_end(&f);
+   _sub_del(&sub);
+   _win_del(&win);
+}
+
 /* A viewport destination sizes the subsurface, a later one resizes it, and a
  * source rectangle crops it. */
 static void
@@ -859,6 +916,7 @@ main(void)
    _orphan(&env);
    _clipped(&env);
    _nested(&env);
+   _padded(&env);
    _viewport(&env);
    _scale(&env);
    _transform(&env);

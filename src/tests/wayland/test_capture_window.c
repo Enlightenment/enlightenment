@@ -935,6 +935,304 @@ _abandon_iconified(Ck *owner)
    _win_del(&hidden);
 }
 
+#define IN_PLACE_ID "ck.inplace"
+#define IN_PLACE_PADDING 0xa5
+#define IN_PLACE_CHANGES 7
+
+/* The memory of a buffer, which may not start at a pool's first byte or have
+ * rows of w * 4 bytes (the kit's ck_shm_buffer() has neither), and the frame
+ * of the kit that is made on it. */
+typedef struct
+{
+   Ck_Frame f;
+   uint8_t *map;
+   size_t map_size;
+   uint8_t *bytes;
+   int stride;
+} In_Place_Target;
+
+/* A buffer of w x h whose rows are stride bytes apart and that starts offset
+ * bytes into its pool, every byte of it the padding value. */
+static void
+_in_place_target_new(Ck *ck, In_Place_Target *t, int w, int h, int stride, int offset)
+{
+   struct wl_shm_pool *pool;
+   int fd;
+
+   memset(t, 0, sizeof(*t));
+   t->stride = stride;
+   t->map_size = ((size_t)stride * h) + offset;
+   fd = memfd_create("in-place", MFD_CLOEXEC);
+   if ((fd < 0) || (ftruncate(fd, t->map_size) < 0)) tk_fail(ck->tk, "in place: no memory");
+   t->map = mmap(NULL, t->map_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+   if (t->map == MAP_FAILED) tk_fail(ck->tk, "in place: cannot map a buffer");
+   memset(t->map, IN_PLACE_PADDING, t->map_size);
+   t->bytes = t->map + offset;
+   pool = wl_shm_create_pool(ck->shm, fd, t->map_size);
+   t->f.w = w;
+   t->f.h = h;
+   t->f.stride = stride;
+   t->f.buffer = wl_shm_pool_create_buffer(pool, offset, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+   wl_shm_pool_destroy(pool);
+   close(fd);
+}
+
+static void
+_in_place_target_del(In_Place_Target *t)
+{
+   wl_buffer_destroy(t->f.buffer);
+   munmap(t->map, t->map_size);
+}
+
+/* Captures the window in the target and waits for the frame, telling the
+ * capturer's damage of the buffer: what it does not hold of the window. */
+static void
+_in_place_capture(Ck *ck, Ck_Session *s, In_Place_Target *t, const int32_t (*damage)[4],
+                  int count, const char *what)
+{
+   t->f.ready = t->f.failed = t->f.damage_count = 0;
+   ck_frame_begin_damaged(s, &t->f, t->f.buffer, damage, count);
+   ck_frame_wait_done(ck, &t->f);
+   ext_image_copy_capture_frame_v1_destroy(t->f.frame);
+   t->f.frame = NULL;
+   if (!t->f.ready) tk_fail(ck->tk, "%s: the frame failed with reason %u", what, t->f.reason);
+}
+
+/* The window as the client drew it, and what the capturers must have. */
+static uint32_t _in_place_expected[W * H];
+
+/* Where the change n of the client is, and its colour: a square of its own. */
+static void
+_in_place_square_get(int n, int *x, int *y, uint32_t *color)
+{
+   static const uint32_t colors[IN_PLACE_CHANGES] =
+   {
+      GREEN, YELLOW, CYAN, MAGENTA, 0xff808000, 0xff008080, 0xff800080
+   };
+
+   *x = 6 + (n * 26);
+   *y = 10 + ((n % 3) * 24);
+   *color = colors[n];
+}
+
+static void
+_in_place_change(Win *win, int n)
+{
+   uint32_t color;
+   int x, y, i, j;
+
+   _in_place_square_get(n, &x, &y, &color);
+   for (j = y; j < (y + SQUARE_SIZE); j++)
+     for (i = x; i < (x + SQUARE_SIZE); i++)
+       {
+          win->pixels[(j * win->w) + i] = color;
+          _in_place_expected[(j * W) + i] = color;
+       }
+   wl_surface_attach(win->surface, win->buffer, 0, 0);
+   wl_surface_damage(win->surface, x, y, SQUARE_SIZE, SQUARE_SIZE);
+   wl_surface_commit(win->surface);
+}
+
+/* Every pixel of the window, and not a byte of what follows the pixels of a
+ * row. */
+static void
+_in_place_check(Ck *ck, const In_Place_Target *t, const char *what)
+{
+   int x, y, i;
+
+   for (y = 0; y < H; y++)
+     {
+        const uint8_t *row = t->bytes + ((size_t)y * t->stride);
+
+        for (x = 0; x < W; x++)
+          {
+             uint32_t got;
+
+             memcpy(&got, row + (x * 4), 4);
+             if (!ck_pixel_is(ck, got, _in_place_expected[(y * W) + x]))
+               tk_fail(ck->tk, "%s: %#x at %d,%d, wanted %#x", what, got, x, y,
+                       _in_place_expected[(y * W) + x]);
+          }
+        for (i = W * 4; i < t->stride; i++)
+          if (row[i] != IN_PLACE_PADDING)
+            tk_fail(ck->tk, "%s: byte %d of row %d, after its pixels, is %#x: not left alone",
+                    what, i, y, row[i]);
+     }
+}
+
+/* A window of an app_id of its own: the list keeps the toplevels that closed,
+ * and finds the first of the id. Two sessions are on one source, so that one
+ * canvas draws for both. */
+static void
+_in_place_window_new(Win *win, Ck *ck, Ck_List *list, Ck_Session *sessions, int count)
+{
+   static int generation;
+   char app_id[32];
+   int i;
+
+   snprintf(app_id, sizeof(app_id), IN_PLACE_ID ".%d", generation++);
+   _win_new(win, ck, app_id, 0);
+   for (i = 0; i < (W * H); i++) _in_place_expected[i] = ((i % W) < (W / 2)) ? LEFT : RIGHT;
+   if (count == 2)
+     ck_session_toplevel_pair(ck, &sessions[0], &sessions[1], ck_list_wait(list, app_id)->handle);
+   else
+     ck_session_toplevel(ck, &sessions[0], ck_list_wait(list, app_id)->handle, 0);
+   for (i = 0; i < count; i++)
+     if ((sessions[i].w != W) || (sessions[i].h != H))
+       tk_fail(ck->tk, "in place: a session of %dx%d for a window of %dx%d", sessions[i].w,
+               sessions[i].h, W, H);
+}
+
+/* Two sessions on a window, each with a buffer of its own: they are captured
+ * in turns as the client changes the window, so that each has its own
+ * history of damage and is right every time, whatever the other did. The
+ * layouts of the buffers are given: the sessions are not alike in the strides
+ * they draw in. */
+static void
+_in_place_sessions(Ck *ck, Ck_List *list, const int strides[2], const int offsets[2],
+                   const char *name)
+{
+   /* Which sessions are captured after each change. */
+   static const int masks[IN_PLACE_CHANGES] = { 3, 1, 2, 1, 3, 2, 3 };
+   static const int32_t whole[1][4] = { { 0, 0, W, H } };
+   In_Place_Target targets[2];
+   Ck_Session s[2];
+   Win win;
+   char what[96];
+   int i, n;
+
+   _in_place_window_new(&win, ck, list, s, 2);
+   for (i = 0; i < 2; i++)
+     {
+        _in_place_target_new(ck, &targets[i], W, H, strides[i], offsets[i]);
+        snprintf(what, sizeof(what), "%s: first frame of session %d", name, i);
+        _in_place_capture(ck, &s[i], &targets[i], whole, 1, what);
+        _in_place_check(ck, &targets[i], what);
+     }
+   for (n = 0; n < IN_PLACE_CHANGES; n++)
+     {
+        _in_place_change(&win, n);
+        for (i = 0; i < 2; i++)
+          {
+             if (!(masks[n] & (1 << i))) continue;
+             snprintf(what, sizeof(what), "%s: change %d in session %d", name, n, i);
+             _in_place_capture(ck, &s[i], &targets[i], NULL, 0, what);
+             _in_place_check(ck, &targets[i], what);
+          }
+     }
+   for (i = 0; i < 2; i++)
+     {
+        _in_place_target_del(&targets[i]);
+        ext_image_copy_capture_session_v1_destroy(s[i].session);
+     }
+   _win_del(&win);
+}
+
+/* One session cycling three buffers, each told what it lacks of the window:
+ * the changes of the two frames made in the other two. */
+static void
+_in_place_three_buffers(Ck *ck, Ck_List *list)
+{
+   static const int32_t whole[1][4] = { { 0, 0, W, H } };
+   In_Place_Target targets[3];
+   Ck_Session s;
+   Win win;
+   char what[96];
+   int i, n;
+
+   _in_place_window_new(&win, ck, list, &s, 1);
+   for (i = 0; i < 3; i++) _in_place_target_new(ck, &targets[i], W, H, W * 4, 0);
+   for (n = 0; n < IN_PLACE_CHANGES; n++)
+     {
+        int32_t lacks[2][4];
+        int back, x, y, count = 0;
+        uint32_t color;
+
+        _in_place_change(&win, n);
+        for (back = 2; (back >= 1) && (n >= 3); back--)
+          {
+             _in_place_square_get(n - back, &x, &y, &color);
+             lacks[count][0] = x;
+             lacks[count][1] = y;
+             lacks[count][2] = SQUARE_SIZE;
+             lacks[count][3] = SQUARE_SIZE;
+             count++;
+          }
+        snprintf(what, sizeof(what), "three buffers: change %d in buffer %d", n, n % 3);
+        _in_place_capture(ck, &s, &targets[n % 3], (n < 3) ? whole : lacks, (n < 3) ? 1 : count,
+                          what);
+        _in_place_check(ck, &targets[n % 3], what);
+     }
+   for (i = 0; i < 3; i++) _in_place_target_del(&targets[i]);
+   ext_image_copy_capture_session_v1_destroy(s.session);
+   _win_del(&win);
+}
+
+/* The pool of a buffer is cut short after the buffer was made, as a client
+ * that has a bug or means harm does: the capture writes in what the file no
+ * longer holds, which ends the client with an error, and E goes on. */
+static void
+_in_place_truncated(Ck *owner)
+{
+   const struct wl_interface *iface = NULL;
+   static const int32_t whole[1][4] = { { 0, 0, W, H } };
+   Ck_List list;
+   Ck_Session s;
+   Ck_Frame f = { .w = W, .h = H, .stride = W * 4 };
+   Win win;
+   Tk *tk, *other;
+   Ck ck;
+   struct wl_buffer *buffer;
+   uint32_t *pixels;
+   double end;
+   int fd, code;
+
+   _win_new(&win, owner, IN_PLACE_ID ".truncated", 0);
+   tk = tk_connect(PROG);
+   ck_init(&ck, tk);
+   ck_list_init(&list, tk);
+   ck_session_toplevel(&ck, &s, ck_list_wait(&list, IN_PLACE_ID ".truncated")->handle, 0);
+   buffer = ck_shm_buffer(&ck, W, H, W * 4, WL_SHM_FORMAT_ARGB8888, &pixels, &fd);
+   if (ftruncate(fd, ((off_t)W * H * 4) / 2) < 0) tk_fail(tk, "ftruncate: %m");
+   ck_frame_begin_damaged(&s, &f, buffer, whole, 1);
+   end = tk_now() + tk_wait_seconds();
+   while ((code = tk_protocol_error(tk, &iface)) < 0)
+     if (tk_now() > end) tk_fail(tk, "truncated: no error after %d seconds", tk_wait_seconds());
+   if ((iface != &wl_buffer_interface) || (code != WL_SHM_ERROR_INVALID_FD))
+     tk_fail(tk, "truncated: error %d on %s, wanted invalid_fd on wl_buffer", code,
+             iface ? iface->name : "nothing");
+   tk_disconnect(tk);
+
+   other = tk_connect(PROG);
+   tk_sync(other);
+   tk_disconnect(other);
+   _win_del(&win);
+}
+
+/* The software canvas draws in the memory of the capturer's buffer when it
+ * can; what is there must be what a copy of its own buffer gives, for any
+ * history of sessions and buffers, and any layout of the memory. */
+static void
+_in_place(Ck *ck, Ck_List *list)
+{
+   const int aligned[2] = { W * 4, W * 4 };
+   const int padded[2] = { (W * 4) + 32, (W * 4) + 64 };
+   /* A row not a multiple of 4 bytes apart, and memory that is not either:
+    * they cannot be drawn in, and are beside buffers that can. */
+   const int odd_strides[2] = { (W * 4) + 32, (W * 4) + 2 };
+   const int skewed_strides[2] = { W * 4, (W * 4) + 32 };
+   const int skewed_offsets[2] = { 0, 2 };
+   const int no_offsets[2] = { 0, 0 };
+
+   _in_place_sessions(ck, list, aligned, no_offsets, "in place two sessions");
+   _in_place_sessions(ck, list, padded, no_offsets, "in place padded rows");
+   _in_place_sessions(ck, list, odd_strides, no_offsets, "in place odd stride beside a padded one");
+   _in_place_sessions(ck, list, skewed_strides, skewed_offsets,
+                      "in place unaligned memory beside aligned");
+   _in_place_three_buffers(ck, list);
+   _in_place_truncated(ck);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -989,6 +1287,7 @@ main(int argc, char **argv)
    _abandon(tk);
    _abandon_iconified(&ck);
    _closed(&ck, &list);
+   _in_place(&ck, &list);
    if (s.stopped) tk_fail(tk, "the session of the window was stopped by none of this");
 
    printf(PROG ": ok\n");
