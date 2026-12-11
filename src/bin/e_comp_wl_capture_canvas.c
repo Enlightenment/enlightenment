@@ -24,6 +24,12 @@ struct _E_Comp_Wl_Capture_Canvas
     * canvas's own frame: that frame has not seen them. */
    Eina_Bool consumed;
 #endif
+#ifdef HAVE_ECORE_EVAS_BUFFER_RENDER_INTO
+   /* A render into the memory of a capturer took changes since the last
+    * render into the canvas's own buffer: that buffer has not seen them, and
+    * is drawn whole before rows are copied from it. */
+   Eina_Bool own_stale;
+#endif
 };
 
 static void *
@@ -214,12 +220,47 @@ _e_comp_wl_capture_canvas_damage_add(E_Comp_Wl_Capture_Canvas *canvas,
 }
 #endif
 
+#ifdef HAVE_ECORE_EVAS_BUFFER_RENDER_INTO
+/* Evas refuses memory whose rows or start are not aligned to 4 bytes, and
+ * one of more than INT_MAX bytes. Every client buffer E accepts has rows of at
+ * least w * 4 bytes. */
+static Eina_Bool
+_e_comp_wl_capture_canvas_in_place_possible(const E_Comp_Wl_Capture_Canvas *canvas,
+                                            const void *pixels, int stride)
+{
+   return (!((uintptr_t)pixels & 3)) && (!(stride & 3)) &&
+          (((int64_t)stride * canvas->h) <= INT_MAX);
+}
+#endif
+
 EINTERN E_Comp_Wl_Capture_Render
 e_comp_wl_capture_canvas_render(E_Comp_Wl_Capture_Canvas *canvas, void *pixels, int stride,
                                 const Eina_Rectangle *damage, unsigned int count)
 {
 #ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
    if (e_comp->gl) _e_comp_wl_capture_canvas_damage_add(canvas, damage, count);
+#endif
+#ifdef HAVE_ECORE_EVAS_BUFFER_RENDER_INTO
+   if (!e_comp->gl)
+     {
+        if (_e_comp_wl_capture_canvas_in_place_possible(canvas, pixels, stride))
+          {
+             /* The canvas draws what changed and the rectangles of the frame,
+              * the only ones the memory lacks. A refusal now is a canvas whose
+              * output was replaced: the memory is stale whole, and the canvas
+              * has all of its area to draw next. */
+             canvas->own_stale = EINA_TRUE;
+             if (ecore_evas_buffer_render_into(canvas->ee, pixels, stride, damage, count))
+               return E_COMP_WL_CAPTURE_RENDER_DONE;
+             ERR("the capture canvas cannot render in the memory of a capturer");
+             return E_COMP_WL_CAPTURE_RENDER_FAILED;
+          }
+        if (canvas->own_stale)
+          {
+             evas_damage_rectangle_add(ecore_evas_get(canvas->ee), 0, 0, canvas->w, canvas->h);
+             canvas->own_stale = EINA_FALSE;
+          }
+     }
 #endif
    ecore_evas_manual_render(canvas->ee);
 #ifdef HAVE_ECORE_EVAS_GL_DRM_OFFSCREEN
