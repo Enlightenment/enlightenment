@@ -120,6 +120,7 @@ wl_protocol_tests = [
   ['xdg-toplevel-v6', 'test_xdg_toplevel_v6.c'],
   ['maximize-restore', 'test_maximize_restore.c'],
   ['xdg-decoration', 'test_xdg_decoration.c'],
+  ['xdg-decoration-fullscreen', 'test_xdg_decoration_fullscreen.c'],
   ['shm-truncate', 'test_shm_truncate.c'],
   ['output', 'test_output.c'],
   ['output-remove', 'test_output_remove.c'],
