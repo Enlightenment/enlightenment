@@ -3688,6 +3688,19 @@ e_comp_object_frame_volume_update(Evas_Object *obj)
      }
 }
 
+/* Moves a frame whose theme changed, with cw->x,cw->y set to a position no
+ * frame is at so that the interceptor does not take the move for a no-op.
+ * Only the smart move sets them back, and evas does not call it for an
+ * object moved to where it already is: they come from evas then, or a window
+ * shown for the first time gets its effect object made at that position. */
+static void
+_e_comp_object_frame_theme_move(E_Comp_Object *cw, int x, int y)
+{
+   evas_object_move(cw->smart_obj, x, y);
+   if ((cw->x == -99999) && (cw->y == -99999))
+     evas_object_geometry_get(cw->smart_obj, &cw->x, &cw->y, NULL, NULL);
+}
+
 E_API Eina_Bool
 e_comp_object_frame_theme_set(Evas_Object *obj, const char *name)
 {
@@ -3814,7 +3827,7 @@ reshadow:
         /* this guarantees that we won't get blocked by the NOP check in the interceptor */
         cw->y = cw->x = -99999;
         if (pbg)
-          evas_object_move(obj, cw->ec->x, cw->ec->y);
+          _e_comp_object_frame_theme_move(cw, cw->ec->x, cw->ec->y);
         else if (cw->ec->placed || (!cw->ec->new_client))
           {
              /* if no previous frame:
@@ -3834,7 +3847,7 @@ reshadow:
                   x = MAX(cw->ec->zone->x, cw->ec->client.x - cw->client_inset.l);
                   y = MAX(cw->ec->zone->y, cw->ec->client.y - cw->client_inset.t);
                }
-             evas_object_move(obj, x, y);
+             _e_comp_object_frame_theme_move(cw, x, y);
           }
      } while (0);
 
