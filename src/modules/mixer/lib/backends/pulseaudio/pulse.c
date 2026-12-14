@@ -479,6 +479,12 @@ _sink_input_cb(pa_context *c EINA_UNUSED, const pa_sink_input_info *info,
    if (eol > 0)
       return;
 
+   /* PipeWire reports a new stream once before it is linked, with no
+    * sink and a zero volume: wait for the report that has a sink
+    * (_sink_input_changed_cb() adds it then) */
+   if (info->sink == PA_INVALID_INDEX)
+      return;
+
    input = calloc(1, sizeof(Sink_Input));
    EINA_SAFETY_ON_NULL_RETURN(input);
 
@@ -566,9 +572,10 @@ _sink_input_changed_cb(pa_context *c EINA_UNUSED,
 
    if (!input)
      {
-        input = calloc(1, sizeof(Sink_Input));
-        EINA_SAFETY_ON_NULL_RETURN(input);
-        ctx->inputs = eina_list_append(ctx->inputs, input);
+        /* not added yet (no sink when it was new): this is its add */
+        if (info->sink != PA_INVALID_INDEX)
+          _sink_input_cb(c, info, eol, userdata);
+        return;
      }
    input->idx = info->index;
    input->sink_idx = info->sink;
