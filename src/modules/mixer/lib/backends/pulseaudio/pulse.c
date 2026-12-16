@@ -2135,11 +2135,14 @@ _source_monitor_begin(Source *s)
    s->mon_stream = pa_stream_new(ctx->context, "__e_mon", &samp, NULL);
    pa_stream_set_read_callback(s->mon_stream, _source_mon_read, s);
    snprintf(buf, sizeof(buf), "%i", s->idx);
+   /* peak detect marks this as a meter, not a recording: without it
+    * WirePlumber switches a Bluetooth card to its headset profile */
    pa_stream_connect_record(s->mon_stream, buf,
                             &attr,
                             PA_STREAM_NOFLAGS
                             | PA_STREAM_DONT_MOVE
                             | PA_STREAM_ADJUST_LATENCY
+                            | PA_STREAM_PEAK_DETECT
                            );
 }
 
