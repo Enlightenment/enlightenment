@@ -220,8 +220,12 @@ static void
 _cb_pairable(void *data, Evas_Object *obj, void *event_info EINA_UNUSED)
 {
    Obj *o = data;
-   if (elm_check_state_get(obj)) bz_obj_pairable(o);
+   Eina_Bool pairable = elm_check_state_get(obj);
+
+   if (pairable) bz_obj_pairable(o);
    else bz_obj_unpairable(o);
+   if (o->address)
+     ebluez5_conf_adapter_pairable_set(o->address, o->powered, pairable);
    _unflip(o, obj);
 }
 
@@ -913,8 +917,13 @@ _cb_adapter_add_delayed_setup(void *data)
                        L("==== BZ INIT REQ POWER OFF %s", o->address);
                        bz_obj_power_off(o);
                     }
-                  if (ad->pairable) bz_obj_pairable(o);
-                  else bz_obj_unpairable(o);
+                  // only restore pairable if the user chose it: a stale
+                  // "not pairable" makes bluez pair without a bond
+                  if (ad->pairable_set)
+                    {
+                       if (ad->pairable) bz_obj_pairable(o);
+                       else bz_obj_unpairable(o);
+                    }
                }
           }
      }

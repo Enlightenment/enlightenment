@@ -27,6 +27,7 @@ struct _Config_Adapter
    const char *addr;
    Eina_Bool powered;
    Eina_Bool pairable;
+   Eina_Bool pairable_set; // the user chose pairable in the popup
 };
 typedef struct _Config_Device Config_Device;
 struct _Config_Device
@@ -44,6 +45,7 @@ E_API int e_modapi_shutdown(E_Module *m);
 E_API int e_modapi_save(E_Module *m);
 
 void ebluez5_conf_adapter_add(const char *addr, Eina_Bool powered, Eina_Bool pairable);
+void ebluez5_conf_adapter_pairable_set(const char *addr, Eina_Bool powered, Eina_Bool pairable);
 void ebluez5_popups_show(void);
 void ebluez5_rfkill_unblock(const char *name);
 void ebluez5_instances_update(void);

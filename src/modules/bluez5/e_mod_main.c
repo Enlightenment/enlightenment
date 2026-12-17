@@ -181,6 +181,26 @@ ebluez5_conf_adapter_add(const char *addr, Eina_Bool powered, Eina_Bool pairable
 }
 
 void
+ebluez5_conf_adapter_pairable_set(const char *addr, Eina_Bool powered, Eina_Bool pairable)
+{
+   Eina_List *l;
+   Config_Adapter *ad;
+
+   ebluez5_conf_adapter_add(addr, powered, pairable);
+   if (!ebluez5_config) return;
+   EINA_LIST_FOREACH(ebluez5_config->adapters, l, ad)
+     {
+        if ((!ad->addr) || (strcmp(addr, ad->addr))) continue;
+        if (!ad->pairable_set)
+          {
+             ad->pairable_set = EINA_TRUE;
+             e_config_save_queue();
+          }
+        return;
+     }
+}
+
+void
 ebluez5_popups_show(void)
 {
    Eina_List *l;
@@ -381,6 +401,7 @@ e_modapi_init(E_Module *m)
    E_CONFIG_VAL(D, T, addr, STR);
    E_CONFIG_VAL(D, T, powered, UCHAR);
    E_CONFIG_VAL(D, T, pairable, UCHAR);
+   E_CONFIG_VAL(D, T, pairable_set, UCHAR);
 
    conf_device_edd = E_CONFIG_DD_NEW("Config_Device", Config_Device);
 #undef T

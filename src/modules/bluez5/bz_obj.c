@@ -685,18 +685,77 @@ bz_obj_distrust(Obj *o)
      (o->proxy, "Trusted", "b", (void *)(uintptr_t)val, cb_distrust, o);
 }
 
-static void
-cb_pair(void *data EINA_UNUSED, const Eldbus_Message *msg EINA_UNUSED, Eldbus_Pending *pending EINA_UNUSED)
+// with the adapter not pairable bluez asks for "no bonding": the pair
+// leaves no link key and the device is gone once it disconnects. so make
+// the adapter pairable for the pair and put it back afterwards
+typedef struct _Pair_Req Pair_Req;
+struct _Pair_Req
 {
+   const char *path;
+   const char *adapter; // set if we made the adapter pairable
+};
+
+static void
+_pair_req_free(Pair_Req *pr)
+{
+   Obj *adapter;
+
+   if (pr->adapter)
+     {
+        adapter = bz_obj_find(pr->adapter);
+        if (adapter) bz_obj_unpairable(adapter);
+     }
+   eina_stringshare_del(pr->path);
+   eina_stringshare_del(pr->adapter);
+   free(pr);
+}
+
+static void
+cb_pair(void *data, const Eldbus_Message *msg, Eldbus_Pending *pending EINA_UNUSED)
+{
+   _pair_req_free(data);
    ERR_PRINT("Pair");
+}
+
+static void
+cb_pair_pairable(void *data, const Eldbus_Message *msg, Eldbus_Pending *pending EINA_UNUSED)
+{
+   Pair_Req *pr = data;
+   Obj *o = bz_obj_find(pr->path);
+   const char *name, *text;
+
+   if (eldbus_message_error_get(msg, &name, &text))
+     L("Error: Pair Pairable.\n %s:\n %s", name, text);
+   if ((!o) || (!o->proxy))
+     {
+        _pair_req_free(pr);
+        return;
+     }
+   eldbus_proxy_call(o->proxy, "Pair", cb_pair, pr, -1, "");
 }
 
 void
 bz_obj_pair(Obj *o)
 {
+   Pair_Req *pr;
+   Obj *adapter = NULL;
+   Eina_Bool val = EINA_TRUE;
+
    if (!o->proxy) return;
    _pair_fallback_start(o);
-   eldbus_proxy_call(o->proxy, "Pair", cb_pair, o, -1, "");
+   pr = calloc(1, sizeof(Pair_Req));
+   if (!pr) return;
+   pr->path = eina_stringshare_add(o->path);
+   if (o->adapter) adapter = bz_obj_find(o->adapter);
+   if ((adapter) && (adapter->proxy) && (!adapter->pairable))
+     {
+        pr->adapter = eina_stringshare_add(adapter->path);
+        eldbus_proxy_property_set
+          (adapter->proxy, "Pairable", "b", (void *)(uintptr_t)val,
+           cb_pair_pairable, pr);
+        return;
+     }
+   eldbus_proxy_call(o->proxy, "Pair", cb_pair, pr, -1, "");
 }
 
 static void
