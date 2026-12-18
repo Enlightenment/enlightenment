@@ -164,6 +164,7 @@ wl_protocol_tests = [
   ['frame-release', 'test_frame_release.c'],
   ['frame-hold', 'test_frame_hold.c'],
   ['pointer-away', 'test_pointer_away.c'],
+  ['pointer-cursor-stale', 'test_pointer_cursor_stale.c'],
   ['crash', 'test_crash.c'],
   ['crash-chained', 'test_crash.c', {'E_TEST_CRASH_CHAINED': '1'}],
   ['headless-fullscreen', 'test_headless_fullscreen.c'],

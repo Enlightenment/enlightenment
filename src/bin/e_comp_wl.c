@@ -323,6 +323,7 @@ _e_comp_wl_mouse_in(E_Client *ec, Evas_Event_Mouse_In *ev)
         if (wl_resource_get_client(res) != wc) continue;
         if (ptr->entered) continue;
         ptr->entered = 1;
+        ptr->enter_serial = serial;
         wl_pointer_send_enter(res, serial, ec->comp_data->surface, sx, sy);
         e_comp_wl_pointer_frame_send(res);
         e_comp_wl_input_pointer_cursor_update(ptr);

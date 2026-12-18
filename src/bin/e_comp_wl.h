@@ -525,6 +525,7 @@ struct _E_Comp_Wl_Pointer
    Evas_Point offset;
    Eina_Bool entered E_BITFIELD;
    Eina_Bool cursor_set E_BITFIELD;
+   uint32_t enter_serial;
 };
 
 E_API Eina_Bool e_comp_wl_init(void);

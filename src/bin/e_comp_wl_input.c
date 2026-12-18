@@ -64,23 +64,24 @@ _e_comp_wl_input_cb_resource_destroy(struct wl_client *client EINA_UNUSED, struc
 }
 
 static void
-_e_comp_wl_input_pointer_cb_cursor_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t serial EINA_UNUSED, struct wl_resource *surface_resource, int32_t x, int32_t y)
+_e_comp_wl_input_pointer_cb_cursor_set(struct wl_client *client EINA_UNUSED, struct wl_resource *resource, uint32_t serial, struct wl_resource *surface_resource, int32_t x, int32_t y)
 {
    E_Client *ec;
    E_Comp_Wl_Pointer *ptr = wl_resource_get_user_data(resource);
 
+   /* wl_pointer.set_cursor: a serial that is not the one of the latest
+    * enter is ignored. A client may send it late, from the handler of an
+    * enter that a leave has already followed. */
+   if ((!ptr->entered) || (serial != ptr->enter_serial)) return;
    if (!surface_resource)
      {
         ptr->cursor_set = 1;
         ptr->cursor = NULL;
         ptr->offset.x = x;
         ptr->offset.y = y;
-        if (ptr->entered)
-          {
-             ecore_evas_cursor_unset(e_comp->ee);
-             evas_object_hide(e_comp->pointer->o_ptr);
-             e_comp_wl_capture_cursor_changed();
-          }
+        ecore_evas_cursor_unset(e_comp->ee);
+        evas_object_hide(e_comp->pointer->o_ptr);
+        e_comp_wl_capture_cursor_changed();
         return;
      }
    ec = wl_resource_get_user_data(surface_resource);
@@ -111,7 +112,6 @@ _e_comp_wl_input_pointer_cb_cursor_set(struct wl_client *client EINA_UNUSED, str
         ec->lock_focus_out = ec->layer_block = ec->visible = ec->override = 1;
         ec->icccm.title = eina_stringshare_add("noshadow");
         evas_object_pass_events_set(ec->frame, 1);
-        evas_object_show(ec->frame);
         if (e_comp_object_damage_exists(ec->frame))
           e_comp_object_render_update_add(ec->frame);
         ec->comp_data->mapped = 1;
@@ -119,8 +119,7 @@ _e_comp_wl_input_pointer_cb_cursor_set(struct wl_client *client EINA_UNUSED, str
         EC_CHANGED(ec);
      }
 
-   if (ptr->entered)
-     e_comp_wl_input_pointer_cursor_update(ptr);
+   e_comp_wl_input_pointer_cursor_update(ptr);
 }
 
 static const struct wl_pointer_interface _e_pointer_interface =
