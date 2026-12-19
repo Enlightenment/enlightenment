@@ -178,6 +178,12 @@ wl_protocol_tests = [
   ['zone-restart', 'test_zone_restart.c', {'E_TEST_RESTART': '1'}],
   ['no-system-power', 'test_no_system_power.c', {'E_NO_SYSTEM_POWER': '1'}],
 ]
+if config_h.has('HAVE_ECORE_APP_SCOPE')
+  wl_protocol_tests += [
+    ['app-scope', 'test_app_scope.c',
+     {'PATH': e_test_scope_child_dir, 'XDG_DATA_DIRS': e_test_scope_data_dirs}],
+  ]
+endif
 
 tk_src = files('e_wl_testkit.c')
 
@@ -206,6 +212,22 @@ foreach t: wl_protocol_tests
     timeout: 120,
   )
 endforeach
+
+# A session bus with no systemd user manager on it, as without systemd: the
+# applications start all the same, in E's own cgroup.
+dbus_run_session = find_program('dbus-run-session', required: false)
+if config_h.has('HAVE_ECORE_APP_SCOPE') and dbus_run_session.found()
+  no_manager_env = environment({'E_TEST_COMPOSITOR': e_test_compositor,
+                                'E_TEST_SCOPE_EXPECT': 'none',
+                                'XDG_DATA_DIRS': e_test_scope_data_dirs})
+  no_manager_env.prepend('PATH', e_test_scope_child_dir)
+  test('wl-app-scope-no-manager',
+    dbus_run_session,
+    args: ['--', find_program('run-nested.sh'), wl_test_exes['app-scope']],
+    env: no_manager_env,
+    timeout: 120,
+  )
+endif
 
 # Tests that need E to draw with GL on a DRM render node, which run-gl.sh
 # provides on E's headless backend and skips without. It tells the tests

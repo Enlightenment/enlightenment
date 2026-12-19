@@ -25,6 +25,22 @@ group "E_Config_Bindings" struct {
       value "action" string: "window_maximized_toggle";
       value "any_mod" uchar: 0;
     }
+    group "E_Config_Binding_Key" struct {
+      value "context" int: 9;
+      value "modifiers" int: 8;
+      value "key" string: "x";
+      value "action" string: "exec";
+      value "params" string: "e_test_scope_child exec";
+      value "any_mod" uchar: 0;
+    }
+    group "E_Config_Binding_Key" struct {
+      value "context" int: 9;
+      value "modifiers" int: 8;
+      value "key" string: "d";
+      value "action" string: "app";
+      value "params" string: "file:e-test-scope.desktop";
+      value "any_mod" uchar: 0;
+    }
   }
   group "signal_bindings" list {
     group "E_Config_Binding_Signal" struct {

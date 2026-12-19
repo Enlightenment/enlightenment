@@ -19,6 +19,13 @@ configure_file(input        : 'e-test-compositor.sh.in',
                configuration: test_conf)
 e_test_compositor = join_paths(meson.current_build_dir(), 'e-test-compositor')
 
+# An application for the tests of the scopes E starts applications in, which
+# they find on PATH as E's test profile names it.
+e_test_scope_child = executable('e_test_scope_child', 'e_test_scope_child.c')
+e_test_scope_child_dir = meson.current_build_dir()
+# And the desktop file of it, found by efreet at E's start.
+e_test_scope_data_dirs = join_paths(meson.current_source_dir(), 'data') + ':/usr/local/share:/usr/share'
+
 if get_option('wl') == true
   subdir('wayland')
   subdir('wlcs')

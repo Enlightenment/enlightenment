@@ -37,6 +37,14 @@ if not config_h.has('HAVE_WAYLAND_ONLY')
                                        dependencies: x11_test_deps),
      {'E_TEST_MODULE': 'sys_test', 'E_NO_SYSTEM_POWER': '1'}],
   ]
+  if config_h.has('HAVE_ECORE_APP_SCOPE')
+    test_x11_app_scope = executable('test_x11_app_scope', 'test_app_scope.c',
+                                    dependencies: x11_test_deps)
+    x11_tests += [
+      ['x11-app-scope', test_x11_app_scope,
+       {'PATH': e_test_scope_child_dir, 'XDG_DATA_DIRS': e_test_scope_data_dirs}],
+    ]
+  endif
 
   # Two heads as well: a window on the right-hand screen is far from 0,0,
   # which is where a drag that lost its starting point puts it.
@@ -46,7 +54,11 @@ if not config_h.has('HAVE_WAYLAND_ONLY')
                          'E_TEST_HEADS': heads})
       if t.length() > 2
         foreach k, v: t[2]
-          env.set(k, v)
+          if k == 'PATH'
+            env.prepend(k, v)
+          else
+            env.set(k, v)
+          endif
         endforeach
       endif
       test(heads == '1' ? t[0] : t[0] + '-2heads',
@@ -58,4 +70,21 @@ if not config_h.has('HAVE_WAYLAND_ONLY')
       )
     endforeach
   endforeach
+
+  # A session bus with no systemd user manager on it: see the wl one.
+  dbus_run_session = find_program('dbus-run-session', required: false)
+  if config_h.has('HAVE_ECORE_APP_SCOPE') and dbus_run_session.found()
+    no_manager_env = environment({'E_TEST_COMPOSITOR': e_test_compositor,
+                                  'E_TEST_HEADS': '1',
+                                  'E_TEST_SCOPE_EXPECT': 'none',
+                                  'XDG_DATA_DIRS': e_test_scope_data_dirs})
+    no_manager_env.prepend('PATH', e_test_scope_child_dir)
+    test('x11-app-scope-no-manager',
+      dbus_run_session,
+      args: ['--', files('run-x11.sh'), test_x11_app_scope],
+      env: no_manager_env,
+      suite: 'x11',
+      timeout: 120,
+    )
+  endif
 endif

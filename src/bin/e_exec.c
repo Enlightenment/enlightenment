@@ -579,6 +579,59 @@ e_exec_instance_watcher_del(E_Exec_Instance *inst, void (*func)(void *data, E_Ex
 }
 
 /* local subsystem functions */
+#ifdef HAVE_ECORE_APP_SCOPE
+static void
+_e_exec_cb_scope(void *data, Ecore_App_Scope *scope EINA_UNUSED, const char *unit)
+{
+   pid_t pid = (pid_t)(intptr_t)data;
+
+   if (unit) DBG("exec: %i runs in %s", (int)pid, unit);
+   else INF("exec: %i stays in the cgroup of enlightenment", (int)pid);
+}
+
+/* What the application is, for the name of its scope: its desktop file ID
+ * without ".desktop", or the name of the program it runs. */
+static char *
+_e_exec_app_id_get(const Efreet_Desktop *desktop, const char *exec)
+{
+   const char *id;
+   size_t len;
+
+   if ((desktop) && (desktop->orig_path))
+     {
+        id = efreet_util_path_to_file_id(desktop->orig_path);
+        if (!id) id = ecore_file_file_get(desktop->orig_path);
+        len = strlen(id);
+        if (eina_str_has_extension(id, ".desktop")) len -= strlen(".desktop");
+        return eina_strndup(id, len);
+     }
+   if (!exec) return NULL;
+   exec += strspn(exec, " \t");
+   len = strcspn(exec, " \t");
+   for (id = exec + len; (id > exec) && (id[-1] != '/'); id--);
+   len -= id - exec;
+   if (!len) return NULL;
+   return eina_strndup(id, len);
+}
+
+/* The application gets its own share of the CPU and of memory, rather than
+ * one it splits with E, so that what it does cannot starve E.
+ * https://systemd.io/DESKTOP_ENVIRONMENTS/ */
+static void
+_e_exec_scope_attach(Ecore_Exe *exe, const Efreet_Desktop *desktop, const char *exec)
+{
+   pid_t pid = ecore_exe_pid_get(exe);
+   char *app_id;
+
+   if (pid <= 0) return;
+   app_id = _e_exec_app_id_get(desktop, exec);
+   if (!app_id) return;
+   ecore_app_scope_attach(pid, "enlightenment", app_id, NULL,
+                          _e_exec_cb_scope, (void *)(intptr_t)pid);
+   free(app_id);
+}
+#endif
+
 static E_Exec_Instance *
 _e_exec_cb_exec(void *data, Efreet_Desktop *desktop, char *exec, int remaining)
 {
@@ -712,6 +765,9 @@ _e_exec_cb_exec(void *data, Efreet_Desktop *desktop, char *exec, int remaining)
 //// check. for now disable.
 //   ecore_exe_auto_limits_set(exe, 2000, 2000, 20, 20);
    ecore_exe_tag_set(exe, "E/exec");
+#ifdef HAVE_ECORE_APP_SCOPE
+   _e_exec_scope_attach(exe, desktop, exec);
+#endif
 
    if (desktop)
      {

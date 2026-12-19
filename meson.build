@@ -350,6 +350,14 @@ if cc.has_function('ecore_evas_buffer_render_into',
   config_h.set('HAVE_ECORE_EVAS_BUFFER_RENDER_INTO', '1')
 endif
 
+# An EFL that can ask the systemd user manager for a scope, which each
+# application E starts is moved into.
+if cc.has_function('ecore_app_scope_attach',
+                   prefix: '#define EFL_BETA_API_SUPPORT\n#include <Ecore.h>',
+                   dependencies: dep_ecore)
+  config_h.set('HAVE_ECORE_APP_SCOPE', '1')
+endif
+
 dep_wayland = []
 if get_option('wl') == true
   wayland_protocols = dependency('wayland-protocols', version: '>= 1.37')

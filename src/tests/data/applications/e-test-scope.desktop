@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=Scope test
+Exec=e_test_scope_child desktop
