@@ -127,6 +127,11 @@ static volatile sig_atomic_t _detach_pending = 0;
 static volatile sig_atomic_t _term_sig = 0;
 // when enlightenment counts as hung (_tim() time), 0.0 when not watching
 static double _wd_deadline = 0.0;
+// _tim() of the last message from enlightenment, or of its fork
+static double _wd_last_heard = 0.0;
+// E_START_PING_TIMEOUT, or E_TEST_WATCHDOG_TIMEOUT for the tests. the other
+// timeouts of the watchdog keep their ratio to it
+static double _wd_timeout = E_START_PING_TIMEOUT;
 
 static void  env_set(const char *var, const char *val);
 E_API int    prefix_determine(char *argv0);
@@ -333,10 +338,19 @@ _e_start_wd_fire(pid_t child)
      }
 }
 
+// the tests watch a stand-in enlightenment, and cannot wait minutes on it
+static void
+_e_start_wd_timeout_init(void)
+{
+   const char *s = getenv("E_TEST_WATCHDOG_TIMEOUT");
+
+   if ((s) && (atof(s) > 0.0)) _wd_timeout = atof(s);
+}
+
 static void
 _e_start_link_msg(int msg, int size)
 {
-   double d = _tim() + E_START_PING_TIMEOUT;
+   double d = _tim() + _wd_timeout;
    void *data = NULL;
    ssize_t r;
 
@@ -360,6 +374,7 @@ _e_start_link_msg(int msg, int size)
      L("LNK: error. data payload size is negative (%i)", size);
    // any message proves the main loop runs. never shorten: a message during
    // init muest not cut the startup budget
+   _wd_last_heard = _tim();
    if ((_wd_deadline > 0.0) && (d > _wd_deadline)) _wd_deadline = d;
    switch (msg)
      {
@@ -484,6 +499,14 @@ _print_usage(const char *hstr)
           "\tfor more options.\n",
           hstr);
    exit(0);
+}
+
+// the SIGSEGV _e_start_wd_fire() sent, not a fault of enlightenment's own
+static Eina_Bool
+_e_start_wd_sent(siginfo_t sig)
+{
+   return ((sig.si_signo == SIGSEGV) && (sig.si_code == SI_USER) &&
+           (sig.si_pid == getpid()));
 }
 
 static Eina_Bool
@@ -654,16 +677,23 @@ _e_ptrace_kernel_check(const char *home)
 #endif
 }
 
+// why: a line to put above the backtrace, or NULL. gdb appends to the file
 static int
-_e_call_gdb(int child, const char *home, char **backtrace_str)
+_e_call_gdb(int child, const char *home, const char *why, char **backtrace_str)
 {
    int r = 0;
    char *buf = NULL;
+   FILE *f;
 
    myasprintf(&buf, "%s/.e-crashdump.txt", home);
    *backtrace_str = strdup(buf);
    /* delete old crashdump */
    unlink(buf);
+   if ((why) && ((f = fopen(buf, "w"))))
+     {
+        fprintf(f, "%s\n\n", why);
+        fclose(f);
+     }
    /* call e_sys gdb */
    myasprintf(&buf,
               "gdb "
@@ -986,6 +1016,7 @@ main(int argc, char **argv)
      }
 
 
+   _e_start_wd_timeout_init();
    sd = e_start_systemd_init();
    L("Enlightenment: systemd session target: %s",
      sd ? "managed" : "not managed");
@@ -1036,7 +1067,11 @@ main(int argc, char **argv)
              break;
           }
         if ((link_child_fd >= 0) && (!getenv("E_NO_WATCHDOG")))
-          _wd_deadline = _tim() + E_START_STARTUP_TIMEOUT;
+          {
+             _wd_last_heard = _tim();
+             _wd_deadline = _wd_last_heard +
+               (_wd_timeout * E_START_STARTUP_TIMEOUT / E_START_PING_TIMEOUT);
+          }
 
         putenv("E_RESTART_OK=");
         /* in the parent - ptrace attach and continue */
@@ -1056,6 +1091,8 @@ not_done:
              if (WIFSTOPPED(status) && (!stop_ptrace))
                {
                   char *backtrace_str = NULL;
+                  char why[256];
+                  Eina_Bool hung;
 
                   siginfo_t sig;
                   int r = _e_ptrace_getsiginfo(child, &sig,
@@ -1071,14 +1108,32 @@ not_done:
                        _e_ptrace_continue(child, back, really_know);
                        goto not_done;
                     }
-                  _e_ptrace_detach(child, back, really_know);
+                  hung = _e_start_wd_sent(sig);
+                  // a hung e stays stopped where it hung for gdb. given
+                  // its SIGSEGV, e on wayland returns from the handler to
+                  // its main loop, and gdb would only find it idle there
+                  _e_ptrace_detach(child, hung ? SIGSTOP : back,
+                                   really_know);
                   usleep(200000);
 
                   /* And call gdb if available */
+                  if (hung)
+                    snprintf(why, sizeof(why),
+                             "Enlightenment's main loop did not run for %1.0f "
+                             "seconds. This is a hang, not a crash: "
+                             "enlightenment_start stopped it where it hung "
+                             "for this backtrace.", _tim() - _wd_last_heard);
                   if (home && !_e_ptrace_kernel_check(home))
-                    r = _e_call_gdb(child, home, &backtrace_str);
+                    r = _e_call_gdb(child, home, hung ? why : NULL,
+                                    &backtrace_str);
                   else
                     r = 0;
+                  // then what it was sent, as a crash goes on from here
+                  if (hung)
+                    {
+                       kill(child, SIGSEGV);
+                       kill(child, SIGCONT);
+                    }
 
                   /* kill e */
                   if (!getenv("DISPLAY"))

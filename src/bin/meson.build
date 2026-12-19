@@ -482,13 +482,13 @@ executable('enlightenment_imc',
            install            : true
           )
 
-executable('enlightenment_start',
-           [ 'e_start_main.c', 'e_start_systemd.c' ],
-           include_directories: include_directories('../..'),
-           dependencies       : [ dep_eina, dep_dl ],
-           install_dir        : dir_bin,
-           install            : true
-          )
+e_start_exe = executable('enlightenment_start',
+                         [ 'e_start_main.c', 'e_start_systemd.c' ],
+                         include_directories: include_directories('../..'),
+                         dependencies       : [ dep_eina, dep_dl ],
+                         install_dir        : dir_bin,
+                         install            : true
+                        )
 
 executable('enlightenment_fm_op',
            [ 'e_fm_op.c' ],
