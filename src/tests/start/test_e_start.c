@@ -2,9 +2,13 @@
  * as enlightenment_alert, in a prefix and a HOME of its own, and checks what
  * its watchdog does to the E_TEST_FAKE_MODE it is given:
  *
- * hang: the watchdog fires, and the backtrace in ~/.e-crashdump.txt is that
- *       of the hang, not of the main loop the hung E went back to on the
- *       watchdog's SIGSEGV.
+ * hang:    the watchdog fires, and the backtrace in ~/.e-crashdump.txt is
+ *          that of the hang, not of the main loop the hung E went back to on
+ *          the watchdog's SIGSEGV.
+ * busy:    the watchdog fires, and does not take it for starved.
+ * starved, swapped: the watchdog waits for the starved E, which pings again
+ *          and exits.
+ * starved-forever: the watchdog waits, but not for ever.
  *
  * E_TEST_START_DISPLAY gives enlightenment_start a DISPLAY, as on X11. No
  * X server is needed: the stand-in never opens it.
@@ -208,6 +212,71 @@ _log_dump(const char *name)
    free(s);
 }
 
+// 1 when the watchdog said it found e starved
+static int
+_starved_said(void)
+{
+   char path[4096];
+   char *log;
+   int said;
+
+   snprintf(path, sizeof(path), "%s/e_start.log", dir);
+   log = _slurp(path);
+   said = (log) && (strstr(log, "starved, not hung"));
+   free(log);
+   return said;
+}
+
+static int
+_alert_given(void)
+{
+   char path[4096];
+
+   snprintf(path, sizeof(path), "%s/alert.txt", home);
+   return !access(path, F_OK);
+}
+
+static int
+_check_busy(void)
+{
+   if (!_alert_given()) return _fail("the watchdog did not fire on a spin");
+   if (_starved_said()) return _fail("the watchdog took a spin for starved");
+   return 0;
+}
+
+static int
+_check_starved(void)
+{
+   char path[4096];
+   char *note;
+   int ret = 0;
+
+   snprintf(path, sizeof(path), "%s/fake.txt", home);
+   note = _slurp(path);
+   if ((note) && (!strcmp(note, "no faults\n")))
+     {
+        printf(PROG ": SKIP: dropped pages are not read back in here\n");
+        ret = 77;
+     }
+   else if (_alert_given())
+     ret = _fail("the watchdog fired on a starved e");
+   else if (!_starved_said())
+     ret = _fail("the watchdog did not say e was starved");
+   else if ((!note) || (strcmp(note, "done\n")))
+     ret = _fail("e did not get to its end");
+   free(note);
+   return ret;
+}
+
+static int
+_check_starved_forever(void)
+{
+   if (!_alert_given())
+     return _fail("the watchdog waited for ever on a starved e");
+   if (!_starved_said()) return _fail("the watchdog did not say e was starved");
+   return 0;
+}
+
 static int
 _check_hang(void)
 {
@@ -258,6 +327,10 @@ main(int argc, char **argv)
    status = _e_start_run(argv[1], mode);
    if (status == -1) ret = 1;
    else if (!strcmp(mode, "hang")) ret = _check_hang();
+   else if (!strcmp(mode, "busy")) ret = _check_busy();
+   else if ((!strcmp(mode, "starved")) || (!strcmp(mode, "swapped")))
+     ret = _check_starved();
+   else if (!strcmp(mode, "starved-forever")) ret = _check_starved_forever();
    else ret = _fail("unknown mode %s", mode);
 
    if (ret == 1)

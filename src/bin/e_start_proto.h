@@ -14,9 +14,11 @@
 # define E_START_MSG_STOPPING     5 /* main loop left: shutting down */
 
 /* e pings every INTERVAL s from its main loop; silence for TIMEOUT s (at
- * least STARTUP s after the fork) means it hung */
+ * least STARTUP s after the fork) means it hung, unless it was starved of
+ * cpu or memory, which delays that up to STARVED s of silence */
 # define E_START_PING_INTERVAL    5
 # define E_START_PING_TIMEOUT     20
 # define E_START_STARTUP_TIMEOUT  60
+# define E_START_STARVED_TIMEOUT  120
 
 #endif

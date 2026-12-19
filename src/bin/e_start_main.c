@@ -133,6 +133,21 @@ static double _wd_last_heard = 0.0;
 // timeouts of the watchdog keep their ratio to it
 static double _wd_timeout = E_START_PING_TIMEOUT;
 
+// what the kernel counts for the main thread of enlightenment, which runs
+// its main loop
+typedef struct
+{
+   unsigned long long run_ns;  // on a cpu
+   unsigned long long wait_ns; // runnable, waiting for a cpu
+   unsigned long      majflt;  // page faults that read memory back in
+   char               state;   // R when on a cpu or waiting for one
+} E_Start_Thread_Times;
+
+// the counters when enlightenment was last heard, or last found starved
+static E_Start_Thread_Times _wd_seen;
+static double _wd_seen_time = 0.0;
+static Eina_Bool _wd_seen_ok = EINA_FALSE;
+
 static void  env_set(const char *var, const char *val);
 E_API int    prefix_determine(char *argv0);
 
@@ -338,6 +353,76 @@ _e_start_wd_fire(pid_t child)
      }
 }
 
+// EINA_FALSE when the kernel does not tell. without CONFIG_SCHED_INFO the
+// schedstat times read 0. the kernel adds a wait to wait_ns when the thread
+// gets a cpu again: the wait of a thread still waiting is not in it yet
+static Eina_Bool
+_e_start_thread_times_get(pid_t child, E_Start_Thread_Times *t)
+{
+   char path[64], buf[1024], *p;
+   FILE *f;
+   int n;
+
+   snprintf(path, sizeof(path), "/proc/%i/task/%i/schedstat", child, child);
+   if (!(f = fopen(path, "r"))) return EINA_FALSE;
+   n = fscanf(f, "%llu %llu", &t->run_ns, &t->wait_ns);
+   fclose(f);
+   if (n != 2) return EINA_FALSE;
+   snprintf(path, sizeof(path), "/proc/%i/task/%i/stat", child, child);
+   if (!(f = fopen(path, "r"))) return EINA_FALSE;
+   p = fgets(buf, sizeof(buf), f);
+   fclose(f);
+   // the name in () may hold anything: the fields follow the last )
+   if ((!p) || (!(p = strrchr(buf, ')')))) return EINA_FALSE;
+   return sscanf(p + 1, " %c %*d %*d %*d %*d %*d %*u %*u %*u %lu",
+                 &t->state, &t->majflt) == 2;
+}
+
+static void
+_e_start_wd_seen(pid_t child)
+{
+   _wd_seen_time = _tim();
+   _wd_seen_ok = _e_start_thread_times_get(child, &_wd_seen);
+}
+
+// at the deadline: EINA_TRUE, with a later deadline, when e did not hang but
+// was starved, by programs taking the cpus or by its memory being swapped
+// out. it then read memory back in, or it ran for less than a quarter of
+// its silence while it waits for a cpu now, or waited for one for a quarter
+// of it. a hung e does neither: it sleeps in a call that does not return,
+// or it spins on the cpus it gets. never past E_START_STARVED_TIMEOUT of
+// silence: e can hang under load too
+static Eina_Bool
+_e_start_wd_starved(pid_t child)
+{
+   E_Start_Thread_Times now;
+   double t = _tim(), window = t - _wd_seen_time;
+   double cap = _wd_last_heard +
+     (_wd_timeout * E_START_STARVED_TIMEOUT / E_START_PING_TIMEOUT);
+   double ran, waited;
+   unsigned long faults;
+
+   if ((!_wd_seen_ok) || (t >= cap)) return EINA_FALSE;
+   if (!_e_start_thread_times_get(child, &now)) return EINA_FALSE;
+   ran = (double)(now.run_ns - _wd_seen.run_ns) / 1000000000.0;
+   waited = (double)(now.wait_ns - _wd_seen.wait_ns) / 1000000000.0;
+   faults = now.majflt - _wd_seen.majflt;
+   if ((!faults) &&
+       (((ran * 4.0) >= window) ||
+        ((now.state != 'R') && ((waited * 4.0) < window))))
+     return EINA_FALSE;
+   L("WD: Enlightenment silent for %1.1fs, starved, not hung: in the last "
+     "%1.1fs it ran %1.1fs, waited %1.1fs for a cpu%s and read memory back "
+     "in %lu times", t - _wd_last_heard, window, ran, waited,
+     (now.state == 'R') ? " and waits for one now" : "", faults);
+   // the next delay takes new proof
+   _wd_seen = now;
+   _wd_seen_time = t;
+   _wd_deadline = t + _wd_timeout;
+   if (_wd_deadline > cap) _wd_deadline = cap;
+   return EINA_TRUE;
+}
+
 // the tests watch a stand-in enlightenment, and cannot wait minutes on it
 static void
 _e_start_wd_timeout_init(void)
@@ -348,7 +433,7 @@ _e_start_wd_timeout_init(void)
 }
 
 static void
-_e_start_link_msg(int msg, int size)
+_e_start_link_msg(pid_t child, int msg, int size)
 {
    double d = _tim() + _wd_timeout;
    void *data = NULL;
@@ -375,6 +460,7 @@ _e_start_link_msg(int msg, int size)
    // any message proves the main loop runs. never shorten: a message during
    // init muest not cut the startup budget
    _wd_last_heard = _tim();
+   if (_wd_deadline > 0.0) _e_start_wd_seen(child);
    if ((_wd_deadline > 0.0) && (d > _wd_deadline)) _wd_deadline = d;
    switch (msg)
      {
@@ -406,7 +492,7 @@ _e_start_link_close(void)
 }
 
 static void
-_e_start_link_read(void)
+_e_start_link_read(pid_t child)
 {
    int msg = 0, size = 0;
    ssize_t r;
@@ -416,7 +502,7 @@ _e_start_link_read(void)
      {
        size = 0;
        r = recv(_link_fd, &size, sizeof(size), MSG_DONTWAIT);
-       if (r == sizeof(size)) _e_start_link_msg(msg, size);
+       if (r == sizeof(size)) _e_start_link_msg(child, msg, size);
        msg = 0;
      }
    // 0: enlightenment closed its end
@@ -459,7 +545,7 @@ _e_start_wait(pid_t child, int *status)
         pid_t pid = waitpid(-1, status, WNOHANG);
 
         // e queued anything it sent before it stopped/died: take it first
-        if ((pid > 0) && (_link_fd >= 0)) _e_start_link_read();
+        if ((pid > 0) && (_link_fd >= 0)) _e_start_link_read(child);
         if (pid) return pid;
         if ((_detach_pending) || (_term_sig))
           { // _term_sig stays set: the caller leaves its loop on it
@@ -473,6 +559,7 @@ _e_start_wait(pid_t child, int *status)
           {
              double left = _wd_deadline - _tim();
 
+             if ((left <= 0.0) && (_e_start_wd_starved(child))) continue;
              if (left <= 0.0)
                {
                   _e_start_wd_fire(child);
@@ -487,7 +574,7 @@ _e_start_wait(pid_t child, int *status)
         if ((poll(pfd, 2, timeout) < 0) && (errno != EINTR)) return -1;
         if (pfd[0].revents)
           while (read(_wake_pipe[0], buf, sizeof(buf)) > 0);
-        if (pfd[1].revents) _e_start_link_read();
+        if (pfd[1].revents) _e_start_link_read(child);
      }
 }
 
@@ -1071,6 +1158,7 @@ main(int argc, char **argv)
              _wd_last_heard = _tim();
              _wd_deadline = _wd_last_heard +
                (_wd_timeout * E_START_STARTUP_TIMEOUT / E_START_PING_TIMEOUT);
+             _e_start_wd_seen(child);
           }
 
         putenv("E_RESTART_OK=");

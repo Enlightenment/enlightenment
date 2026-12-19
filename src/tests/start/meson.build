@@ -14,6 +14,10 @@ test_e_start = executable('test_e_start', 'test_e_start.c',
 e_start_tests = [
   ['hang', 'hang', {}],
   ['hang-x11', 'hang', {'E_TEST_START_DISPLAY': ':e-start-test'}],
+  ['busy', 'busy', {}],
+  ['starved', 'starved', {}],
+  ['starved-forever', 'starved-forever', {}],
+  ['swapped', 'swapped', {}],
 ]
 
 foreach t: e_start_tests
