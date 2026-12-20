@@ -68,7 +68,7 @@ e_modapi_init(E_Module *m)
    if (gl) ecore_evas_data_set(e_comp->ee, E_COMP_CANVAS_GL_OFFSCREEN, e_comp);
    EINA_SAFETY_ON_TRUE_RETURN_VAL(!e_comp_wl_init(), NULL);
    /* e_comp_wl_init() sets the GL flag for any EFL that can draw with GL and
-    * binds the canvas's GL to the display, which sets e_comp->gl if it worked.
+    * sets e_comp->gl if the canvas's GL can import clients' buffers.
     * What clients can use, and what E must not offer them, follows from that
     * and not from the canvas: a GL canvas that cannot import buffers has no
     * use for dmabuf either. */

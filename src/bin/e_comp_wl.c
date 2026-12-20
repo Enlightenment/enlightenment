@@ -46,6 +46,10 @@ static Eina_List *grab_cbs;
  * goes out per size, not per pointer motion. */
 static Evas_Coord_Size _e_comp_wl_resize_requested;
 
+/* Whether the wl_display is bound to the canvas's EGL, so that wl_drm buffers
+ * can be imported. */
+static Eina_Bool _e_comp_wl_display_bound = EINA_FALSE;
+
 /* local functions */
 
 static Eina_Bool
@@ -3770,8 +3774,9 @@ static void
 _e_comp_wl_gl_shutdown(void)
 {
    if (!e_comp->gl) return;
-   if (e_comp_wl->wl.glapi && e_comp_wl->wl.glapi->evasglUnbindWaylandDisplay)
+   if (_e_comp_wl_display_bound)
      e_comp_wl->wl.glapi->evasglUnbindWaylandDisplay(e_comp_wl->wl.gl, e_comp_wl->wl.disp);
+   _e_comp_wl_display_bound = EINA_FALSE;
    if (e_comp_wl->wl.glsfc)
      evas_gl_surface_destroy(e_comp_wl->wl.gl, e_comp_wl->wl.glsfc);
    if (e_comp_wl->wl.glctx)
@@ -3862,8 +3867,15 @@ _e_comp_wl_gl_init(void)
    e_comp_wl->wl.glapi = evas_gl_context_api_get(e_comp_wl->wl.gl, e_comp_wl->wl.glctx);
    if (e_comp_wl->wl.glapi)
      {
-        if (e_comp_wl->wl.glapi->evasglBindWaylandDisplay)
-          e_comp->gl = e_comp_wl->wl.glapi->evasglBindWaylandDisplay(e_comp_wl->wl.gl, e_comp_wl->wl.disp);
+        /* EGL_WL_bind_wayland_display only serves the wl_drm buffers of old
+         * clients. Mesa 26.2 does not offer it, and its clients send
+         * dmabufs, which the canvas imports without it. */
+        if ((e_comp_wl->wl.glapi->evasglBindWaylandDisplay) &&
+            (e_comp_wl->wl.glapi->evasglUnbindWaylandDisplay))
+          _e_comp_wl_display_bound =
+            e_comp_wl->wl.glapi->evasglBindWaylandDisplay(e_comp_wl->wl.gl,
+                                                          e_comp_wl->wl.disp);
+        e_comp->gl = _e_comp_wl_display_bound || e_comp_wl_dmabuf_importable();
         if (e_comp->gl)
           {
              e_util_env_set("ELM_ACCEL", "gl");
@@ -4194,7 +4206,7 @@ e_comp_wl_buffer_get(struct wl_resource *resource)
         buffer->single_pixel = EINA_TRUE;
         buffer->pixel = pixel;
      }
-   else if (e_comp->gl)
+   else if (_e_comp_wl_display_bound)
      {
         e_comp_wl->wl.glapi->evasglQueryWaylandBuffer(e_comp_wl->wl.gl, resource, EGL_WIDTH, &buffer->w);
         e_comp_wl->wl.glapi->evasglQueryWaylandBuffer(e_comp_wl->wl.gl, resource, EGL_HEIGHT, &buffer->h);
