@@ -1316,7 +1316,8 @@ _e_xdg_surface_cb_toplevel_get(struct wl_client *client EINA_UNUSED, struct wl_r
    ec->icccm.accepts_focus = 1;
    if (!ec->internal)
      ec->borderless = 1;
-   ec->lock_border = EINA_TRUE;
+   /* E draws the frame of its own windows only: the user may change it */
+   ec->lock_border = !ec->internal_elm_win;
    ec->changes.icon  = 1;
    EC_CHANGED(ec);
    if ((!ec->internal) || (!ec->borderless))

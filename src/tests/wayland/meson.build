@@ -160,6 +160,7 @@ wl_protocol_tests = [
   ['client-fullscreen', 'test_client_fullscreen.c'],
   ['client-iconify', 'test_client_iconify.c',
    {'ELM_TRANSITION_DURATION_FACTOR': '4'}],
+  ['internal-border', 'test_internal_border.c'],
   ['format-alpha', 'test_format_alpha.c'],
   ['dmabuf-feedback', 'test_dmabuf_feedback.c'],
   ['content-type', 'test_content_type.c'],

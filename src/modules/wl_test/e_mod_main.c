@@ -39,6 +39,9 @@ static Eina_Hash *_client_ids = NULL;
 static unsigned int _next_client_id = 0;
 static E_Client_Hook *_client_del_hook = NULL;
 
+/* The windows of E that internal_window_show made, by name. */
+static Eina_Hash *_internal_windows = NULL;
+
 /* Pending sync requests, drained from an ecore job so that one main loop
  * iteration has run before sync_done goes out. */
 static Eina_List *_pending_syncs = NULL;
@@ -172,6 +175,8 @@ _wl_test_client_states(E_Client *ec)
    if (ec->shaded) states |= WL_TEST_CLIENT_STATE_SHADED;
    if (ec->internal) states |= WL_TEST_CLIENT_STATE_INTERNAL;
    if (ec->urgent) states |= WL_TEST_CLIENT_STATE_URGENT;
+   if (ec->frame && e_comp_object_frame_exists(ec->frame))
+     states |= WL_TEST_CLIENT_STATE_DECORATED;
 
    return states;
 }
@@ -1579,6 +1584,42 @@ _wl_test_cb_get_held_frames(struct wl_client *client EINA_UNUSED, struct wl_reso
    wl_test_send_held_frames(resource, e_comp_canvas_frame_holds_get());
 }
 
+static void
+_wl_test_cb_internal_window_del(void *data, Evas *e EINA_UNUSED, Evas_Object *obj EINA_UNUSED, void *event_info EINA_UNUSED)
+{
+   Eina_Stringshare *name = data;
+
+   eina_hash_del_by_key(_internal_windows, name);
+   eina_stringshare_del(name);
+}
+
+static void
+_wl_test_cb_internal_window_show(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED,
+                                 const char *name)
+{
+   Evas_Object *win, *bg;
+   Ecore_Evas *ee;
+
+   win = eina_hash_find(_internal_windows, name);
+   if (!win)
+     {
+        win = elm_win_add(NULL, name, ELM_WIN_BASIC);
+        ee = ecore_evas_ecore_evas_get(evas_object_evas_get(win));
+        ecore_evas_name_class_set(ee, name, name);
+        elm_win_title_set(win, name);
+        bg = elm_bg_add(win);
+        evas_object_size_hint_weight_set(bg, EVAS_HINT_EXPAND, EVAS_HINT_EXPAND);
+        elm_win_resize_object_add(win, bg);
+        evas_object_show(bg);
+        evas_object_resize(win, 240, 160);
+        eina_hash_add(_internal_windows, name, win);
+        evas_object_event_callback_add(win, EVAS_CALLBACK_DEL,
+                                       _wl_test_cb_internal_window_del,
+                                       eina_stringshare_add(name));
+     }
+   evas_object_show(win);
+}
+
 #ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
 /* The node and the modifiers of XRGB8888 of a canvas made as a capture makes
  * its own. EINA_FALSE, with modifiers left empty, when none can be made. */
@@ -1678,6 +1719,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_desk_count_set,
    _wl_test_cb_get_held_frames,
    _wl_test_cb_get_capture_dmabuf_probe,
+   _wl_test_cb_internal_window_show,
 };
 
 static void
@@ -1724,7 +1766,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 28,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 29,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {
@@ -1733,6 +1775,7 @@ e_modapi_init(E_Module *m)
      }
 
    _client_ids = eina_hash_pointer_new(NULL);
+   _internal_windows = eina_hash_string_superfast_new(NULL);
    _client_del_hook = e_client_hook_add(E_CLIENT_HOOK_DEL,
                                         _wl_test_cb_client_del, NULL);
 
@@ -1778,6 +1821,17 @@ e_modapi_shutdown(E_Module *m EINA_UNUSED)
      }
    E_FREE_FUNC(_client_del_hook, e_client_hook_del);
    E_FREE_FUNC(_client_ids, eina_hash_free);
+   while (eina_hash_population(_internal_windows))
+     {
+        Eina_Iterator *it = eina_hash_iterator_data_new(_internal_windows);
+        Evas_Object *win = NULL;
+        Eina_Bool found = eina_iterator_next(it, (void **)&win);
+
+        eina_iterator_free(it);
+        if (!found) break;
+        evas_object_del(win);
+     }
+   E_FREE_FUNC(_internal_windows, eina_hash_free);
 
    return 1;
 }
