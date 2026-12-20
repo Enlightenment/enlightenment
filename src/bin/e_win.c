@@ -158,6 +158,10 @@ _e_elm_win_trap_show(void *data, Evas_Object *o)
         evas_object_size_hint_max_get(o, &ctx->client->icccm.max_w, &ctx->client->icccm.max_h);
         ctx->client->icccm.max_w = MAX(ctx->client->icccm.max_w, 0);
         ctx->client->icccm.max_h = MAX(ctx->client->icccm.max_h, 0);
+        /* What the window asked for before E made it borderless above on
+         * Wayland, where E draws its frame. Later changes come through
+         * the borderless_set trap. */
+        ctx->client->borderless |= borderless;
      }
 //#endif
    evas_object_geometry_get(o, &ctx->client->client.x, &ctx->client->client.y, &ctx->client->client.w, &ctx->client->client.h);
@@ -168,7 +172,6 @@ _e_elm_win_trap_show(void *data, Evas_Object *o)
         ctx->visible = 1;
         evas_object_show(ctx->client->frame);
      }
-   ctx->client->borderless |= borderless;
    e_comp_object_frame_xy_adjust(ctx->client->frame, ctx->client->client.x, ctx->client->client.y, &ctx->client->x, &ctx->client->y);
    e_comp_object_frame_wh_adjust(ctx->client->frame, ctx->client->client.w, ctx->client->client.h, &ctx->client->w, &ctx->client->h);
    if (ctx->sized) evas_object_resize(ctx->client->frame, ctx->w, ctx->h);

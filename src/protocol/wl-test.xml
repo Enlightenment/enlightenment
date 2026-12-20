@@ -49,6 +49,8 @@
              summary="no window has that id"/>
       <entry name="unknown_action" value="2" since="3"
              summary="no such action is registered"/>
+      <entry name="unknown_internal_window" value="3" since="29"
+             summary="no internal window of the test has that name"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -844,6 +846,14 @@
         dialogs, creating it the first time a name is given and showing
         the same window for that name after. Its title, and its app_id in
         client_info, are the name.
+      </description>
+      <arg name="name" type="string"/>
+    </request>
+
+    <request name="internal_window_hide" since="29">
+      <description summary="hide one of E's own windows">
+        Hides the window internal_window_show showed under that name,
+        keeping it. Posts unknown_internal_window if there is none.
       </description>
       <arg name="name" type="string"/>
     </request>

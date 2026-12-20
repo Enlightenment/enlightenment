@@ -1620,6 +1620,21 @@ _wl_test_cb_internal_window_show(struct wl_client *client EINA_UNUSED, struct wl
    evas_object_show(win);
 }
 
+static void
+_wl_test_cb_internal_window_hide(struct wl_client *client EINA_UNUSED, struct wl_resource *resource,
+                                 const char *name)
+{
+   Evas_Object *win = eina_hash_find(_internal_windows, name);
+
+   if (!win)
+     {
+        wl_resource_post_error(resource, WL_TEST_ERROR_UNKNOWN_INTERNAL_WINDOW,
+                               "no internal window named '%s'", name);
+        return;
+     }
+   evas_object_hide(win);
+}
+
 #ifdef HAVE_ECORE_EVAS_GL_DRM_TARGET
 /* The node and the modifiers of XRGB8888 of a canvas made as a capture makes
  * its own. EINA_FALSE, with modifiers left empty, when none can be made. */
@@ -1720,6 +1735,7 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_held_frames,
    _wl_test_cb_get_capture_dmabuf_probe,
    _wl_test_cb_internal_window_show,
+   _wl_test_cb_internal_window_hide,
 };
 
 static void

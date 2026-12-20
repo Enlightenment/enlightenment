@@ -7,6 +7,7 @@
 
 #define PROG "test-internal-border"
 #define TOGGLED "e.test.internal_border.toggled"
+#define SHOWN_AGAIN "e.test.internal_border.shown_again"
 
 #define MASK (WL_TEST_CLIENT_STATE_VISIBLE | WL_TEST_CLIENT_STATE_DECORATED)
 #define FRAMED MASK
@@ -44,6 +45,17 @@ main(void)
                       "E's own window made borderless by the user");
    _borderless_toggle(tk, TOGGLED, id, FRAMED,
                       "E's own window given its frame back by the user");
+
+   /* E's own window takes no frame from its toolkit, and showing it again
+    * must not leave it believed borderless: the toggle that follows would
+    * then put back a frame that is still there. */
+   id = _internal_window_show(tk, SHOWN_AGAIN);
+   wl_test_internal_window_hide(_tester, SHOWN_AGAIN);
+   tk_wait_states(tk, SHOWN_AGAIN, WL_TEST_CLIENT_STATE_VISIBLE, 0,
+                  "E's own window hidden");
+   _internal_window_show(tk, SHOWN_AGAIN);
+   _borderless_toggle(tk, SHOWN_AGAIN, id, BORDERLESS,
+                      "E's own window shown again, then made borderless");
 
    printf(PROG ": ok\n");
    tk_disconnect(tk);
