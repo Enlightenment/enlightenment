@@ -68,6 +68,13 @@ test('wl-globals',
   timeout: 120,
 )
 
+# Preloaded in E: the first sync of a configuration file takes as long as
+# E_TEST_SLOW_SYNC says, for config-save-slow-disk.
+e_test_slow_sync = shared_library('e_test_slow_sync',
+  'e_test_slow_sync.c',
+  dependencies: [cc.find_library('dl', required: false)],
+)
+
 # Protocol tests. Each is a plain wayland-client program that exits non-zero
 # with an explanatory message; run-nested.sh supplies the compositor. A
 # third element adds to the environment the compositor runs in.
@@ -137,6 +144,8 @@ wl_protocol_tests = [
    {'E_TEST_ACTIVATION_TOKEN_LIFETIME': '1'}],
   ['primary-selection', 'test_primary_selection.c'],
   ['clipboard-saved', 'test_clipboard_saved.c'],
+  ['config-save-slow-disk', 'test_config_save_slow_disk.c',
+   {'LD_PRELOAD': e_test_slow_sync.full_path(), 'E_TEST_SLOW_SYNC': '12'}],
   ['clipboard-offer', 'test_clipboard_offer.c'],
   ['clipboard-read', 'test_clipboard_read.c'],
   ['clipboard-watch', 'test_clipboard_watch.c'],
@@ -428,6 +437,9 @@ nested_excluded = {
   # a window fails there, which capture-window-no-canvas checks.
   'capture-window': 'canvas',
   'capture-window-tree': 'canvas',
+  # The host E is preloaded too, and its own configuration could be the one
+  # whose sync is slowed.
+  'config-save-slow-disk': 'preload',
 }
 nested_names = []
 foreach t: wl_protocol_tests

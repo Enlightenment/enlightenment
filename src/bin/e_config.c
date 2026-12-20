@@ -48,8 +48,6 @@ E_API int E_EVENT_CONFIG_ICON_THEME = 0;
 E_API int E_EVENT_CONFIG_MODE_CHANGED = 0;
 E_API int E_EVENT_CONFIG_LOADED = 0;
 
-static Eina_Lock  _e_config_pending_files_lock;
-static Eina_Hash *_e_config_pending_files = NULL;
 static Eina_Thread_Queue *_e_config_thread_thq = NULL;
 
 static Eina_List *handlers = NULL;
@@ -68,11 +66,17 @@ typedef enum
    E_CONFIG_SAVE_THREAD_QUIT
 } E_Config_Save_Thread_Message_Type;
 
+// a save: the thread writes data to path, then renames path to destpath.
+// data is the "config" entry, encoded on the main loop, which the thread
+// owns and frees. E's main loop never opens a file the thread writes: eet
+// would have it wait for the thread, and so for the disk
 typedef struct _E_Config_Save_Thread_Message
 {
    Eina_Thread_Queue_Msg head;
    E_Config_Save_Thread_Message_Type type;
    char *path, *destpath;
+   void *data;
+   int size, compress;
 } E_Config_Save_Thread_Message;
 
 static Eina_Bool
@@ -143,123 +147,91 @@ _e_config_profile_name_get(Eet_File *ef)
    return s;
 }
 
-static Eet_File *
-_e_config_pending_file_find(const char *path)
-{
-   Eet_File *ef, *ef2;
-
-   eina_lock_take(&_e_config_pending_files_lock);
-   ef = eina_hash_find(_e_config_pending_files, path);
-   if (!ef)
-     {
-        eina_lock_release(&_e_config_pending_files_lock);
-        // do this unlocked as it could block for a while
-        ef = eet_open(path, EET_FILE_MODE_WRITE);
-        eina_lock_take(&_e_config_pending_files_lock);
-        if (ef)
-          {
-             // handle race due to the above unlock and lock - should be
-             // super rare...
-             ef2 = eina_hash_find(_e_config_pending_files, path);
-             if (ef2)
-               {
-                  eina_hash_del(_e_config_pending_files, path, ef2);
-                  eet_close(ef2);
-               }
-             eina_hash_add(_e_config_pending_files, path, ef);
-          }
-        else
-          L("CF: Error: file find %s - create new fail", path);
-     }
-   eina_lock_release(&_e_config_pending_files_lock);
-   return ef;
-}
-
 static Eina_Bool
-_e_config_pending_file_del(const char *path)
+_e_config_file_write(const E_Config_Save_Thread_Message *msg)
 {
    Eet_File *ef;
+   Eet_Error err;
+   const char *erstr = "";
    Eina_Bool ok = EINA_FALSE;
 
-   eina_lock_take(&_e_config_pending_files_lock);
-   ef = eina_hash_find(_e_config_pending_files, path);
-   if (ef)
+   ef = eet_open(msg->path, EET_FILE_MODE_WRITE);
+   if (!ef)
      {
-        Eet_Error err;
-        const char *erstr = "";
-
-        eina_hash_del(_e_config_pending_files, path, ef);
-        eina_lock_release(&_e_config_pending_files_lock);
-        err = eet_sync_sync(ef);
-        switch (err)
-          {
-           case EET_ERROR_NONE:
-             ok = EINA_TRUE;
-             /* all good - no error */
-             break;
-           case EET_ERROR_BAD_OBJECT:
-             erstr = _("The EET file handle is bad.");
-             break;
-           case EET_ERROR_EMPTY:
-             erstr = _("The file data is empty.");
-             break;
-           case EET_ERROR_NOT_WRITABLE:
-             erstr = _("The file is not writable. Perhaps the disk is read-only<ps/>or you lost permissions to your files.");
-             break;
-           case EET_ERROR_OUT_OF_MEMORY:
-             erstr = _("Memory ran out while preparing the write.<ps/>Please free up memory.");
-             break;
-           case EET_ERROR_WRITE_ERROR:
-             erstr = _("This is a generic error.");
-             break;
-           case EET_ERROR_WRITE_ERROR_FILE_TOO_BIG:
-             erstr = _("The settings file is too large.<ps/>It should be very small (a few hundred KB at most).");
-             break;
-           case EET_ERROR_WRITE_ERROR_IO_ERROR:
-             erstr = _("You have I/O errors on the disk.<ps/>Maybe it needs replacing?");
-             break;
-           case EET_ERROR_WRITE_ERROR_OUT_OF_SPACE:
-             erstr = _("You ran out of space while writing the file.");
-             break;
-           case EET_ERROR_WRITE_ERROR_FILE_CLOSED:
-             erstr = _("The file was closed while writing.");
-             break;
-           case EET_ERROR_MMAP_FAILED:
-             erstr = _("Memory-mapping (mmap) of the file failed.");
-             break;
-           case EET_ERROR_X509_ENCODING_FAILED:
-             erstr = _("X509 Encoding failed.");
-             break;
-           case EET_ERROR_SIGNATURE_FAILED:
-             erstr = _("Signature failed.");
-             break;
-           case EET_ERROR_INVALID_SIGNATURE:
-             erstr = _("The signature was invalid.");
-             break;
-           case EET_ERROR_NOT_SIGNED:
-             erstr = _("Not signed.");
-             break;
-           case EET_ERROR_NOT_IMPLEMENTED:
-             erstr = _("Feature not implemented.");
-             break;
-           case EET_ERROR_PRNG_NOT_SEEDED:
-             erstr = _("PRNG was not seeded.");
-             break;
-           case EET_ERROR_ENCRYPT_FAILED:
-             erstr = _("Encryption failed.");
-             break;
-           case EET_ERROR_DECRYPT_FAILED:
-             erstr = _("Decryption failed.");
-             break;
-           default: /* if we get here eet added errors we don't know */
-             erstr = _("The error is unknown to Enlightenment.");
-             break;
-          }
-        eet_close(ef);
-        if (!ok) L("CF: Write Error: %s", erstr);
+        L("CF: Error: can't open %s for writing", msg->path);
+        return EINA_FALSE;
      }
+   if (eet_write(ef, "config", msg->data, msg->size, msg->compress) <= 0)
+     err = EET_ERROR_WRITE_ERROR;
    else
-     eina_lock_release(&_e_config_pending_files_lock);
+     // with nothing left to write, eet_close() holds no eet lock on the disk
+     err = eet_sync_sync(ef);
+   switch (err)
+     {
+      case EET_ERROR_NONE:
+        ok = EINA_TRUE;
+        /* all good - no error */
+        break;
+      case EET_ERROR_BAD_OBJECT:
+        erstr = _("The EET file handle is bad.");
+        break;
+      case EET_ERROR_EMPTY:
+        erstr = _("The file data is empty.");
+        break;
+      case EET_ERROR_NOT_WRITABLE:
+        erstr = _("The file is not writable. Perhaps the disk is read-only<ps/>or you lost permissions to your files.");
+        break;
+      case EET_ERROR_OUT_OF_MEMORY:
+        erstr = _("Memory ran out while preparing the write.<ps/>Please free up memory.");
+        break;
+      case EET_ERROR_WRITE_ERROR:
+        erstr = _("This is a generic error.");
+        break;
+      case EET_ERROR_WRITE_ERROR_FILE_TOO_BIG:
+        erstr = _("The settings file is too large.<ps/>It should be very small (a few hundred KB at most).");
+        break;
+      case EET_ERROR_WRITE_ERROR_IO_ERROR:
+        erstr = _("You have I/O errors on the disk.<ps/>Maybe it needs replacing?");
+        break;
+      case EET_ERROR_WRITE_ERROR_OUT_OF_SPACE:
+        erstr = _("You ran out of space while writing the file.");
+        break;
+      case EET_ERROR_WRITE_ERROR_FILE_CLOSED:
+        erstr = _("The file was closed while writing.");
+        break;
+      case EET_ERROR_MMAP_FAILED:
+        erstr = _("Memory-mapping (mmap) of the file failed.");
+        break;
+      case EET_ERROR_X509_ENCODING_FAILED:
+        erstr = _("X509 Encoding failed.");
+        break;
+      case EET_ERROR_SIGNATURE_FAILED:
+        erstr = _("Signature failed.");
+        break;
+      case EET_ERROR_INVALID_SIGNATURE:
+        erstr = _("The signature was invalid.");
+        break;
+      case EET_ERROR_NOT_SIGNED:
+        erstr = _("Not signed.");
+        break;
+      case EET_ERROR_NOT_IMPLEMENTED:
+        erstr = _("Feature not implemented.");
+        break;
+      case EET_ERROR_PRNG_NOT_SEEDED:
+        erstr = _("PRNG was not seeded.");
+        break;
+      case EET_ERROR_ENCRYPT_FAILED:
+        erstr = _("Encryption failed.");
+        break;
+      case EET_ERROR_DECRYPT_FAILED:
+        erstr = _("Decryption failed.");
+        break;
+      default: /* if we get here eet added errors we don't know */
+        erstr = _("The error is unknown to Enlightenment.");
+        break;
+     }
+   eet_close(ef);
+   if (!ok) L("CF: Write Error: %s", erstr);
    return ok;
 }
 
@@ -276,7 +248,7 @@ _e_config_save_thread_main(void *data EINA_UNUSED, Ecore_Thread *eth)
         switch (msg->type)
           {
            case E_CONFIG_SAVE_THREAD_SAVE:
-             if (_e_config_pending_file_del(msg->path))
+             if (_e_config_file_write(msg))
                {
                   Eina_Bool ret = EINA_TRUE;
 
@@ -308,13 +280,11 @@ _e_config_save_thread_main(void *data EINA_UNUSED, Ecore_Thread *eth)
                     }
                   if (!ecore_file_mv(msg->path, msg->destpath))
                     L("CF: Error: Can't rename %s to %s", msg->path, msg->destpath);
-                  // open another tmp file now in a thread ready for writes next
-                  // time. This can just dangle - no harm
-                  _e_config_pending_file_find(msg->path);
                   ecore_thread_feedback(eth, strdup(msg->destpath));
                }
              free(msg->path);
              free(msg->destpath);
+             free(msg->data);
              break;
            case E_CONFIG_SAVE_THREAD_QUIT:
              run = EINA_FALSE;
@@ -345,8 +315,10 @@ _e_config_save_thread_cancel(void *data EINA_UNUSED, Ecore_Thread *eth EINA_UNUS
    ecore_main_loop_quit();
 }
 
+// data, size bytes of it, becomes the thread's
 static void
-_e_config_save_thread_send(E_Config_Save_Thread_Message_Type type, const char *path, const char *destpath)
+_e_config_save_thread_send(E_Config_Save_Thread_Message_Type type, const char *path, const char *destpath,
+                           void *data, int size, int compress)
 {
    E_Config_Save_Thread_Message *msg;
    void *ref;
@@ -358,6 +330,9 @@ _e_config_save_thread_send(E_Config_Save_Thread_Message_Type type, const char *p
    else msg->path = NULL;
    if (destpath) msg->destpath = strdup(destpath);
    else msg->destpath = NULL;
+   msg->data = data;
+   msg->size = size;
+   msg->compress = compress;
    eina_thread_queue_send_done(_e_config_thread_thq, ref);
 }
 
@@ -1035,9 +1010,6 @@ e_config_init(void)
    E_EVENT_CONFIG_ICON_THEME = ecore_event_type_new();
    E_EVENT_CONFIG_MODE_CHANGED = ecore_event_type_new();
    E_EVENT_CONFIG_LOADED = ecore_event_type_new();
-
-   eina_lock_new(&_e_config_pending_files_lock);
-   _e_config_pending_files = eina_hash_string_superfast_new(NULL);
 
    _e_config_thread_thq = eina_thread_queue_new();
    ecore_thread_feedback_run(_e_config_save_thread_main,
@@ -2033,7 +2005,8 @@ e_config_save_flush(void)
      }
    if (!e_main_loop_running)
      {
-        _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_QUIT, NULL, NULL);
+        _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_QUIT, NULL, NULL,
+                                   NULL, 0, 0);
         // wait for save thread to exit...
         ecore_main_loop_begin();
      }
@@ -2256,10 +2229,10 @@ e_config_domain_system_load(const char *domain, E_Config_DD *edd)
 E_API int
 e_config_profile_save(void)
 {
-   Eet_File *ef;
    char buf[4096], buf2[4096];
    const char *s;
-   int ok = 0;
+   void *data;
+   size_t len;
    static signed char nosave = -1;
 
    if (nosave == -1)
@@ -2273,14 +2246,13 @@ e_config_profile_save(void)
    e_user_dir_concat_static(buf, "config/profile.cfg");
    e_user_dir_concat_static(buf2, "config/profile.cfg.tmp");
 
-   ef = _e_config_pending_file_find(buf2);
-   if (ef)
-     {
-        ok = eet_write(ef, "config", _e_config_profile,
-                       strlen(_e_config_profile), 0);
-        _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_SAVE, buf2, buf);
-     }
-   return ok;
+   len = strlen(_e_config_profile);
+   data = malloc(len);
+   if (!data) return 0;
+   memcpy(data, _e_config_profile, len);
+   _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_SAVE, buf2, buf,
+                              data, len, 0);
+   return 1;
 }
 
 /**
@@ -2296,9 +2268,9 @@ e_config_profile_save(void)
 E_API int
 e_config_domain_save(const char *domain, E_Config_DD *edd, const void *data)
 {
-   Eet_File *ef;
    char buf[4096], buf2[4096];
-   int ok = 0;
+   void *enc;
+   int size;
    size_t len, len2;
 
    if (_e_config_save_block) return 0;
@@ -2323,14 +2295,11 @@ e_config_domain_save(const char *domain, E_Config_DD *edd, const void *data)
    memcpy(buf2, buf, len);
    memcpy(buf2 + len, ".tmp", sizeof(".tmp"));
 
-   ef = _e_config_pending_file_find(buf2);
-   if (ef)
-     {
-        ok = eet_data_write(ef, edd, "config", data,
-                            EET_COMPRESSION_SUPERFAST);
-        _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_SAVE, buf2, buf);
-     }
-   return ok;
+   enc = eet_data_descriptor_encode(edd, data, &size);
+   if (!enc) return 0;
+   _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_SAVE, buf2, buf,
+                              enc, size, EET_COMPRESSION_SUPERFAST);
+   return 1;
 }
 
 E_API E_Config_Binding_Mouse *
