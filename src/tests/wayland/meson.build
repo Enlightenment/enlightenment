@@ -223,7 +223,7 @@ if config_h.has('HAVE_ECORE_APP_SCOPE') and dbus_run_session.found()
   no_manager_env.prepend('PATH', e_test_scope_child_dir)
   test('wl-app-scope-no-manager',
     dbus_run_session,
-    args: ['--', find_program('run-nested.sh'), wl_test_exes['app-scope']],
+    args: ['--', files('run-nested.sh'), wl_test_exes['app-scope']],
     env: no_manager_env,
     timeout: 120,
   )
