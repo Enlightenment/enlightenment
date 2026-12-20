@@ -685,6 +685,8 @@ _e_ptrace_continue(int child, int back, Eina_Bool really_know)
 #endif
 }
 
+// a new log for each enlightenment we fork, for its stdout/err and ours: what
+// the watchdog says about an enlightenment goes in with what it logged
 static void
 _e_start_stdout_err_redir(const char *home)
 {
@@ -702,12 +704,15 @@ _e_start_stdout_err_redir(const char *home)
    if (logfd < 0) return;
    LB(buf, sizeof(buf), "====== LOG START =====");
    write(logfd, buf, strlen(buf));
+   // what we printf()ed about the previous enlightenment stays in its log
+   fflush(stdout);
    dup2(logfd, 1); // stdout to file
    dup2(logfd, 2); // stderr to file
+   close(logfd);
 }
 
 static int
-_e_start_child(const char *home, char **args, Eina_Bool really_know, Eina_Bool trace)
+_e_start_child(char **args, Eina_Bool really_know, Eina_Bool trace)
 {
    // have e process die with parent enlightenment_start
 #ifdef HAVE_PRCTL
@@ -716,7 +721,6 @@ _e_start_child(const char *home, char **args, Eina_Bool really_know, Eina_Bool t
    int sig = SIGTERM;
    procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig);
 #endif
-   _e_start_stdout_err_redir(home);
    if (trace) _e_ptrace_traceme(really_know);
 //   LB(buf, sizeof(buf), "====== EXEC ENLIGHTENMENT =====");
 //   write(1, logfd, buf, strlen(buf));
@@ -1128,6 +1132,7 @@ main(int argc, char **argv)
         stop_ptrace = EINA_FALSE;
         _detach_pending = 0;
 
+        _e_start_stdout_err_redir(home);
         link_child_fd = _e_start_link_new();
         child = fork();
 
@@ -1145,7 +1150,7 @@ main(int argc, char **argv)
                   signal(SIGTERM, SIG_DFL);
                   signal(SIGINT, SIG_DFL);
                }
-             return _e_start_child(home, args, really_know, !vgd);
+             return _e_start_child(args, really_know, !vgd);
           }
         if (link_child_fd >= 0) close(link_child_fd);
         if (child < 0)

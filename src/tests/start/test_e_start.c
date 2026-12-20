@@ -4,7 +4,8 @@
  *
  * hang:    the watchdog fires, and the backtrace in ~/.e-crashdump.txt is
  *          that of the hang, not of the main loop the hung E went back to on
- *          the watchdog's SIGSEGV.
+ *          the watchdog's SIGSEGV. What the watchdog says lands in
+ *          ~/.e-log.log, with what the hung E logged.
  * busy:    the watchdog fires, and does not take it for starved.
  * starved, swapped: the watchdog waits for the starved E, which pings again
  *          and exits.
@@ -212,19 +213,26 @@ _log_dump(const char *name)
    free(s);
 }
 
-// 1 when the watchdog said it found e starved
+// 1 when the log of e holds what
 static int
-_starved_said(void)
+_e_log_says(const char *what)
 {
    char path[4096];
    char *log;
    int said;
 
-   snprintf(path, sizeof(path), "%s/e_start.log", dir);
+   snprintf(path, sizeof(path), "%s/.e-log.log", home);
    log = _slurp(path);
-   said = (log) && (strstr(log, "starved, not hung"));
+   said = (log) && (strstr(log, what));
    free(log);
    return said;
+}
+
+// 1 when the watchdog said it found e starved
+static int
+_starved_said(void)
+{
+   return _e_log_says("starved, not hung");
 }
 
 static int
@@ -303,6 +311,8 @@ _check_hang(void)
      ret = _fail("the backtrace does not say it is of a hang");
    else if (!strstr(dump, "_fake_e_hang_here"))
      ret = _fail("the backtrace is not that of the hang:\n%s", dump);
+   else if (!_e_log_says("WD: Enlightenment main loop hung"))
+     ret = _fail("the watchdog did not say it fired in ~/.e-log.log");
    free(alert);
    free(dump);
    return ret;
