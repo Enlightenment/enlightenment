@@ -1680,6 +1680,22 @@ _wl_test_cb_get_capture_dmabuf_probe(struct wl_client *client EINA_UNUSED,
    wl_array_release(&modifiers);
 }
 
+static void
+_wl_test_cb_config_save(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED)
+{
+   e_config_save();
+}
+
+static void
+_wl_test_cb_config_load_bindings(struct wl_client *client EINA_UNUSED, struct wl_resource *resource EINA_UNUSED)
+{
+   E_Config_Bindings *ecb;
+
+   ecb = e_config_domain_load("e_bindings",
+                              e_config_descriptor_find("E_Config_Bindings"));
+   e_config_bindings_free(ecb);
+}
+
 static const struct wl_test_interface _wl_test_implementation =
 {
    _wl_test_cb_destroy,
@@ -1736,6 +1752,8 @@ static const struct wl_test_interface _wl_test_implementation =
    _wl_test_cb_get_capture_dmabuf_probe,
    _wl_test_cb_internal_window_show,
    _wl_test_cb_internal_window_hide,
+   _wl_test_cb_config_save,
+   _wl_test_cb_config_load_bindings,
 };
 
 static void
@@ -1782,7 +1800,7 @@ e_modapi_init(E_Module *m)
         return NULL;
      }
 
-   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 29,
+   _wl_test_global = wl_global_create(e_comp_wl->wl.disp, &wl_test_interface, 30,
                                      NULL, _wl_test_cb_bind);
    if (!_wl_test_global)
      {

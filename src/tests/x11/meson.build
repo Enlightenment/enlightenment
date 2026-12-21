@@ -36,6 +36,10 @@ if not config_h.has('HAVE_WAYLAND_ONLY')
                                        'test_no_system_power.c',
                                        dependencies: x11_test_deps),
      {'E_TEST_MODULE': 'sys_test', 'E_NO_SYSTEM_POWER': '1'}],
+    ['x11-config-save', executable('test_x11_config_save',
+                                   'test_config_save.c',
+                                   dependencies: x11_test_deps),
+     {'E_TEST_MODULE': 'config_test'}],
   ]
   if config_h.has('HAVE_ECORE_APP_SCOPE')
     test_x11_app_scope = executable('test_x11_app_scope', 'test_app_scope.c',

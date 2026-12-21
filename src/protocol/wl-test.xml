@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="wl_test" version="29">
+  <interface name="wl_test" version="30">
     <description summary="private interface for the compositor test suite">
       A back door into the compositor for its own test suite. It exposes
       internal state and synthesises input, so it is only built with
@@ -856,6 +856,21 @@
         keeping it. Posts unknown_internal_window if there is none.
       </description>
       <arg name="name" type="string"/>
+    </request>
+
+    <request name="config_save" since="30">
+      <description summary="save E's configuration now">
+        Runs the configuration save callback as the end of a deferred save
+        would, encoding every domain and writing only those that changed.
+      </description>
+    </request>
+
+    <request name="config_load_bindings" since="30">
+      <description summary="load the saved bindings like a startup does">
+        Loads the user's e_bindings.cfg with e_config_domain_load() and
+        discards it, so the saved bindings baseline their hash from the file
+        on disk as they do when E starts.
+      </description>
     </request>
   </interface>
 </protocol>

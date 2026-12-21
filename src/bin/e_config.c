@@ -49,6 +49,7 @@ E_API int E_EVENT_CONFIG_MODE_CHANGED = 0;
 E_API int E_EVENT_CONFIG_LOADED = 0;
 
 static Eina_Thread_Queue *_e_config_thread_thq = NULL;
+static Eina_Hash *_e_config_saved_hashes = NULL;
 
 static Eina_List *handlers = NULL;
 
@@ -78,6 +79,51 @@ typedef struct _E_Config_Save_Thread_Message
    void *data;
    int size, compress;
 } E_Config_Save_Thread_Message;
+
+typedef struct _E_Config_Save_Thread_Reply
+{
+   char *path;
+   Eina_Bool ok;
+} E_Config_Save_Thread_Reply;
+
+typedef struct _E_Config_Saved_Hash
+{
+   unsigned int hash;
+   int size;
+} E_Config_Saved_Hash;
+
+static Eina_Bool
+_e_config_saved_hash_matches(const char *path, unsigned int hash, int size)
+{
+   E_Config_Saved_Hash *sh;
+
+   if (size <= 0) return EINA_FALSE;
+   sh = eina_hash_find(_e_config_saved_hashes, path);
+   if (!sh) return EINA_FALSE;
+   return (sh->hash == hash) && (sh->size == size);
+}
+
+static void
+_e_config_saved_hash_update(const char *path, unsigned int hash, int size)
+{
+   E_Config_Saved_Hash *sh;
+
+   sh = eina_hash_find(_e_config_saved_hashes, path);
+   if (!sh)
+     {
+        sh = E_NEW(E_Config_Saved_Hash, 1);
+        if (!sh) return;
+        eina_hash_add(_e_config_saved_hashes, path, sh);
+     }
+   sh->hash = hash;
+   sh->size = size;
+}
+
+static void
+_e_config_saved_hash_forget(const char *path)
+{
+   eina_hash_del_by_key(_e_config_saved_hashes, path);
+}
 
 static Eina_Bool
 _e_config_cb_efreet_cache_update(void *data EINA_UNUSED, int type EINA_UNUSED, void *ev EINA_UNUSED)
@@ -236,11 +282,28 @@ _e_config_file_write(const E_Config_Save_Thread_Message *msg)
 }
 
 static void
+_e_config_save_thread_feedback(Ecore_Thread *eth, const char *path, Eina_Bool ok)
+{
+   E_Config_Save_Thread_Reply *reply;
+
+   reply = E_NEW(E_Config_Save_Thread_Reply, 1);
+   if (!reply) return;
+   reply->path = strdup(path);
+   reply->ok = ok;
+   if ((!reply->path) || (!ecore_thread_feedback(eth, reply)))
+     {
+        free(reply->path);
+        free(reply);
+     }
+}
+
+static void
 _e_config_save_thread_main(void *data EINA_UNUSED, Ecore_Thread *eth)
 {
    E_Config_Save_Thread_Message *msg;
    void *ref;
    Eina_Bool run = EINA_TRUE;
+   Eina_Bool ok;
 
    while (run)
      {
@@ -248,14 +311,14 @@ _e_config_save_thread_main(void *data EINA_UNUSED, Ecore_Thread *eth)
         switch (msg->type)
           {
            case E_CONFIG_SAVE_THREAD_SAVE:
-             if (_e_config_file_write(msg))
+             ok = _e_config_file_write(msg);
+             if (ok)
                {
-                  Eina_Bool ret = EINA_TRUE;
-
                   if (_e_config_revisions > 0)
                     {
                        int i;
                        char bsrc[4096], bdst[4096];
+                       Eina_Bool backed_up = EINA_TRUE;
 
                        for (i = _e_config_revisions; i > 1; i--)
                          {
@@ -264,24 +327,25 @@ _e_config_save_thread_main(void *data EINA_UNUSED, Ecore_Thread *eth)
                             if ((ecore_file_exists(bsrc)) &&
                                 (ecore_file_size(bsrc)))
                               {
-                                 ret = ecore_file_mv(bsrc, bdst);
-                                 if (!ret)
+                                 backed_up = ecore_file_mv(bsrc, bdst);
+                                 if (!backed_up)
                                    {
                                       L("CF: Error: Can't rename %s to %s", bsrc, bdst);
                                       break;
                                    }
                               }
                          }
-                       if (ret)
+                       if (backed_up)
                          {
                             snprintf(bdst, sizeof(bdst), "%s.1", msg->destpath);
                             ecore_file_mv(msg->destpath, bdst);
                          }
                     }
-                  if (!ecore_file_mv(msg->path, msg->destpath))
+                  ok = ecore_file_mv(msg->path, msg->destpath);
+                  if (!ok)
                     L("CF: Error: Can't rename %s to %s", msg->path, msg->destpath);
-                  ecore_thread_feedback(eth, strdup(msg->destpath));
                }
+             _e_config_save_thread_feedback(eth, msg->destpath, ok);
              free(msg->path);
              free(msg->destpath);
              free(msg->data);
@@ -299,8 +363,11 @@ _e_config_save_thread_main(void *data EINA_UNUSED, Ecore_Thread *eth)
 static void
 _e_config_save_thread_notify(void *data EINA_UNUSED, Ecore_Thread *eth EINA_UNUSED, void *msgdata)
 {
-   char *path = msgdata;
-   free(path);
+   E_Config_Save_Thread_Reply *reply = msgdata;
+
+   if (!reply->ok) _e_config_saved_hash_forget(reply->path);
+   free(reply->path);
+   free(reply);
 }
 
 static void
@@ -1012,6 +1079,7 @@ e_config_init(void)
    E_EVENT_CONFIG_LOADED = ecore_event_type_new();
 
    _e_config_thread_thq = eina_thread_queue_new();
+   _e_config_saved_hashes = eina_hash_string_superfast_new(free);
    ecore_thread_feedback_run(_e_config_save_thread_main,
                              _e_config_save_thread_notify,
                              _e_config_save_thread_end,
@@ -1034,6 +1102,15 @@ e_config_init(void)
              _e_config_profile = _e_config_profile_name_get(ef);
              eet_close(ef);
              ef = NULL;
+             if (_e_config_profile)
+               {
+                  size_t len;
+
+                  len = strlen(_e_config_profile);
+                  _e_config_saved_hash_update(buf,
+                                              (unsigned int)eina_hash_murmur3(_e_config_profile, len),
+                                              (int)len);
+               }
           }
         if (!_e_config_profile)
           {
@@ -1223,6 +1300,7 @@ e_config_shutdown(void)
 {
    E_FREE_LIST(handlers, ecore_event_handler_del);
    eina_stringshare_del(_e_config_profile);
+   E_FREE_FUNC(_e_config_saved_hashes, eina_hash_free);
    E_CONFIG_DD_FREE(_e_config_binding_edd);
    E_CONFIG_DD_FREE(_e_config_bindings_mouse_edd);
    E_CONFIG_DD_FREE(_e_config_bindings_key_edd);
@@ -2177,10 +2255,23 @@ e_config_domain_load(const char *domain, E_Config_DD *edd)
 
    e_user_dir_snprintf(buf, sizeof(buf), "config/%s/%s.cfg",
                        _e_config_profile, domain);
+   _e_config_saved_hash_forget(buf);
    ef = eet_open(buf, EET_FILE_MODE_READ);
    if (ef)
      {
-        data = eet_data_read(ef, edd, "config");
+        void *enc;
+        int size = 0;
+
+        enc = eet_read(ef, "config", &size);
+        if (enc)
+          {
+             data = eet_data_descriptor_decode(edd, enc, size);
+             if (data)
+               _e_config_saved_hash_update(buf,
+                                           (unsigned int)eina_hash_murmur3(enc, size),
+                                           size);
+             free(enc);
+          }
         eet_close(ef);
         if (data) return data;
      }
@@ -2233,6 +2324,7 @@ e_config_profile_save(void)
    const char *s;
    void *data;
    size_t len;
+   unsigned int hash = 0;
    static signed char nosave = -1;
 
    if (nosave == -1)
@@ -2247,9 +2339,15 @@ e_config_profile_save(void)
    e_user_dir_concat_static(buf2, "config/profile.cfg.tmp");
 
    len = strlen(_e_config_profile);
+   if (len > 0)
+     {
+        hash = (unsigned int)eina_hash_murmur3(_e_config_profile, len);
+        if (_e_config_saved_hash_matches(buf, hash, (int)len)) return 1;
+     }
    data = malloc(len);
    if (!data) return 0;
    memcpy(data, _e_config_profile, len);
+   if (len > 0) _e_config_saved_hash_update(buf, hash, (int)len);
    _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_SAVE, buf2, buf,
                               data, len, 0);
    return 1;
@@ -2272,6 +2370,7 @@ e_config_domain_save(const char *domain, E_Config_DD *edd, const void *data)
    void *enc;
    int size;
    size_t len, len2;
+   unsigned int hash = 0;
 
    if (_e_config_save_block) return 0;
    /* FIXME: check for other sessions fo E running */
@@ -2297,6 +2396,16 @@ e_config_domain_save(const char *domain, E_Config_DD *edd, const void *data)
 
    enc = eet_data_descriptor_encode(edd, data, &size);
    if (!enc) return 0;
+   if (size > 0)
+     {
+        hash = (unsigned int)eina_hash_murmur3(enc, size);
+        if (_e_config_saved_hash_matches(buf, hash, size))
+          {
+             free(enc);
+             return 1;
+          }
+        _e_config_saved_hash_update(buf, hash, size);
+     }
    _e_config_save_thread_send(E_CONFIG_SAVE_THREAD_SAVE, buf2, buf,
                               enc, size, EET_COMPRESSION_SUPERFAST);
    return 1;

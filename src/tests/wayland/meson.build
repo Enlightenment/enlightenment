@@ -146,6 +146,7 @@ wl_protocol_tests = [
   ['clipboard-saved', 'test_clipboard_saved.c'],
   ['config-save-slow-disk', 'test_config_save_slow_disk.c',
    {'LD_PRELOAD': e_test_slow_sync.full_path(), 'E_TEST_SLOW_SYNC': '12'}],
+  ['config-save-unchanged', 'test_config_save_unchanged.c'],
   ['clipboard-offer', 'test_clipboard_offer.c'],
   ['clipboard-read', 'test_clipboard_read.c'],
   ['clipboard-watch', 'test_clipboard_watch.c'],
