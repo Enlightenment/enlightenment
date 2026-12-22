@@ -2047,6 +2047,7 @@ _manager_device_removed(void *data, const Eldbus_Message *msg)
    const char *dev_path;
    struct NM_Device *dev;
    const char *shared;
+   Eina_Bool removed = EINA_FALSE;
 
    if (!eldbus_message_arguments_get(msg, "o", &dev_path))
      return;
@@ -2059,9 +2060,13 @@ _manager_device_removed(void *data, const Eldbus_Message *msg)
        {
           nm->devices = eina_inlist_remove(nm->devices, EINA_INLIST_GET(dev));
           _device_free(dev);
+          removed = EINA_TRUE;
           break;
        }
    eina_stringshare_del(shared);
+   /* The device took its APs with it; rows that held them must go.
+    * _device_free freed the APs without an AccessPointRemoved signal. */
+   if (removed) _notify_aps_changed(nm);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2935,6 +2940,27 @@ enm_manager_find_ap(struct NM_Manager *nm, const char *path)
             eina_stringshare_del(shared);
             return ap;
          }
+
+   eina_stringshare_del(shared);
+   return NULL;
+}
+
+struct NM_Device *
+enm_device_find_by_path(struct NM_Manager *nm, const char *path)
+{
+   struct NM_Device *dev;
+   const char *shared;
+
+   EINA_SAFETY_ON_NULL_RETURN_VAL(nm, NULL);
+   EINA_SAFETY_ON_NULL_RETURN_VAL(path, NULL);
+
+   shared = eina_stringshare_add(path);
+   EINA_INLIST_FOREACH(nm->devices, dev)
+     if (dev->path == shared)
+       {
+          eina_stringshare_del(shared);
+          return dev;
+       }
 
    eina_stringshare_del(shared);
    return NULL;

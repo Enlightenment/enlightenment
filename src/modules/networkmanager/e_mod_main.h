@@ -64,6 +64,8 @@ struct E_NM_Instance
              Elm_Object_Item        *group_wifi;
              Elm_Object_Item        *group_bt;
              Elm_Object_Item        *group_vpn;
+             Eina_Bool               group_wifi_enabled;
+             Eina_Bool               group_wifi_enabled_valid;
           } popup;
      } ui;
 };
@@ -72,7 +74,6 @@ struct E_NM_Module_Context
 {
    Eina_List          *instances;
    E_Config_Dialog    *conf_dialog;
-   Ecore_Timer        *popup_update_timer;
    Ecore_Timer        *connection_timer;
    Ecore_Job          *vpn_update_job;   /* deferred VPN-active-changed notify */
 

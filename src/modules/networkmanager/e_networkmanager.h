@@ -353,9 +353,11 @@ void enm_bluetooth_connect(struct NM_Manager *nm,
 void enm_ethernet_connect(struct NM_Manager *nm, struct NM_Device *dev);
 void enm_wireless_enabled_set(struct NM_Manager *nm, Eina_Bool enabled);
 
-/* Find AP across all devices */
+/* Find an AP or device by its D-Bus object path */
 struct NM_Access_Point *enm_manager_find_ap(struct NM_Manager *nm,
                                             const char *path) EINA_ARG_NONNULL(1, 2);
+struct NM_Device *enm_device_find_by_path(struct NM_Manager *nm,
+                                          const char *path) EINA_ARG_NONNULL(1, 2);
 
 /*
  * Module callbacks.

@@ -232,7 +232,6 @@ enm_popup_del(E_NM_Instance *inst)
    E_FREE_FUNC(inst->ui.popup.deselect_timer, ecore_timer_del);
    inst->ui.popup.deselect_item = NULL;
    E_FREE_FUNC(inst->popup, e_object_del);
-   E_FREE_FUNC(inst->ctxt->popup_update_timer, ecore_timer_del);
    inst->ui.popup.genlist = NULL;
    /* Section-header items live inside the genlist that just died with
     * the popup — clear the cached pointers so the next popup starts
@@ -241,6 +240,7 @@ enm_popup_del(E_NM_Instance *inst)
    inst->ui.popup.group_wifi = NULL;
    inst->ui.popup.group_bt = NULL;
    inst->ui.popup.group_vpn = NULL;
+   inst->ui.popup.group_wifi_enabled_valid = EINA_FALSE;
    E_FREE_FUNC(inst->ui.popup.itc_group, elm_genlist_item_class_free);
    E_FREE_FUNC(inst->ui.popup.itc_group_wifi, elm_genlist_item_class_free);
    E_FREE_FUNC(inst->ui.popup.itc_bt, elm_genlist_item_class_free);
@@ -291,43 +291,240 @@ _enm_popup_settings_cb(void *data, Evas_Object *obj EINA_UNUSED,
 
 
 static Eina_Bool _enm_ssid_is_active(struct NM_Manager *nm, const char *ssid);
+static Eina_Bool _enm_item_is_active(E_NM_Instance *inst, Elm_Object_Item *it);
 
-/* Forward declarations for icon/forget-button factories used in item class
- * callbacks defined before the factory implementations. */
-static Evas_Object *_enm_ap_icon_new(struct NM_Manager *nm,
-                                      struct NM_Access_Point *ap,
-                                      Evas_Object *parent);
-static Evas_Object *_enm_ap_end_new(struct NM_Manager *nm,
-                                     struct NM_Access_Point *ap,
-                                     Evas_Object *parent);
-static Evas_Object *_enm_eth_icon_new(struct NM_Device *dev,
-                                       Evas_Object *parent);
-static Evas_Object *_enm_bt_icon_new(struct NM_Manager *nm,
-                                      struct NM_Bluetooth_Connection *bc,
-                                      struct NM_Device *dev,
-                                      Evas_Object *parent);
-
-/* Per-item data for genlist AP and ethernet rows */
+/* Row-owned copy of the data its callbacks render, plus the stable D-Bus
+ * paths needed to resolve live NM objects on user actions.  NetworkManager
+ * frees its objects asynchronously, so text_get/content_get never touch
+ * them; _enm_popup_update() refreshes this copy when NM reports a change
+ * and _enm_item_data_free() releases it in the genlist item destructor. */
 typedef struct _Enm_Item_Data
 {
-   struct NM_Manager      *nm;
-   struct NM_Access_Point *ap;   /* NULL for ethernet */
-   struct NM_Device       *dev;
-   struct NM_Bluetooth_Connection *bt;
-   const char             *ap_path;   /* stringshare — AP D-Bus object path */
-   const char             *ssid;      /* stringshare */
-   const char             *connection_path; /* stringshare — bluetooth settings path */
+   const char *dev_path;        /* stringshare - eth/bt device */
+   const char *ap_path;         /* stringshare - wifi AP */
+   const char *ssid;            /* stringshare - wifi identity/title */
+   const char *connection_path; /* stringshare - bt/VPN settings path */
+
+   const char *name;            /* stringshare - eth/bt/VPN title */
+   const char *sub;             /* stringshare - subtitle / active IP */
+   const char *protocol;        /* stringshare - VPN protocol label */
+   const char *security;        /* stringshare - wifi security label */
+   const char *saved_conn_path; /* stringshare - wifi forget target */
+
+   int          strength;       /* wifi signal strength */
+   int          frequency;      /* wifi frequency */
+   int          icon_state;     /* 0/1/5 as consumed by the icon layouts */
+   Eina_Bool    active;         /* selection/active flag for the row */
 } Enm_Item_Data;
 
 static void
 _enm_item_data_free(Enm_Item_Data *id)
 {
    if (!id) return;
+   eina_stringshare_del(id->dev_path);
    eina_stringshare_del(id->ap_path);
    eina_stringshare_del(id->ssid);
    eina_stringshare_del(id->connection_path);
+   eina_stringshare_del(id->name);
+   eina_stringshare_del(id->sub);
+   eina_stringshare_del(id->protocol);
+   eina_stringshare_del(id->security);
+   eina_stringshare_del(id->saved_conn_path);
    free(id);
 }
+
+static Eina_Bool
+_enm_item_string_set(const char **dst, const char *src)
+{
+   if (src)
+     {
+        if (*dst && !strcmp(*dst, src)) return EINA_FALSE;
+        eina_stringshare_replace(dst, src);
+        return EINA_TRUE;
+     }
+   if (!*dst) return EINA_FALSE;
+   eina_stringshare_replace(dst, NULL);
+   return EINA_TRUE;
+}
+
+static Eina_Bool
+_enm_item_int_set(int *dst, int value)
+{
+   if (*dst == value) return EINA_FALSE;
+   *dst = value;
+   return EINA_TRUE;
+}
+
+static Eina_Bool
+_enm_item_bool_set(Eina_Bool *dst, Eina_Bool value)
+{
+   if (*dst == value) return EINA_FALSE;
+   *dst = value;
+   return EINA_TRUE;
+}
+
+/* Live-object lookups used only when a user action needs to talk to NM. */
+static struct NM_Access_Point *
+_enm_item_ap_get(struct NM_Manager *nm, const Enm_Item_Data *id)
+{
+   if (!nm || !id || !id->ap_path) return NULL;
+   return enm_manager_find_ap(nm, id->ap_path);
+}
+
+static struct NM_Device *
+_enm_item_dev_get(struct NM_Manager *nm, const Enm_Item_Data *id)
+{
+   if (!nm || !id || !id->dev_path) return NULL;
+   return enm_device_find_by_path(nm, id->dev_path);
+}
+
+static struct NM_Bluetooth_Connection *
+_enm_item_bt_get(struct NM_Manager *nm, const Enm_Item_Data *id)
+{
+   if (!nm || !id || !id->connection_path) return NULL;
+   return enm_bluetooth_connection_find(nm, id->connection_path);
+}
+
+static struct NM_VPN_Connection *
+_enm_item_vpn_get(struct NM_Manager *nm, const Enm_Item_Data *id)
+{
+   if (!nm || !id || !id->connection_path) return NULL;
+   return enm_vpn_find_by_path(nm, id->connection_path);
+}
+
+/* Refresh the snapshot fields and report whether anything rendered by the
+ * row changed.  Identity paths are kept current for action callbacks but do
+ * not force a genlist update by themselves. */
+static Eina_Bool
+_enm_item_ap_sync(Enm_Item_Data *id, struct NM_Manager *nm,
+                  struct NM_Access_Point *ap, const char *ap_path,
+                  const char *ssid, const char *active_ssid)
+{
+   Eina_Bool changed = EINA_FALSE;
+   const char *security = NULL;
+   const char *sub = NULL;
+   const char *saved = NULL;
+   Eina_Bool active = EINA_FALSE;
+
+   _enm_item_string_set(&id->ap_path, ap_path);
+   _enm_item_string_set(&id->ssid, ssid);
+
+   if (ap)
+     {
+        Eina_Bool text_active =
+           nm && id->ap_path && nm->active_ap_path &&
+           !strcmp(id->ap_path, nm->active_ap_path);
+
+        security = enm_ap_security_to_str(ap->wpa_flags, ap->rsn_flags);
+        if (text_active && nm->ip_address) sub = nm->ip_address;
+        if (nm && nm->saved_connections && ap->ssid)
+          saved = eina_hash_find(nm->saved_connections, ap->ssid);
+        active = ap->ssid && active_ssid && !strcmp(ap->ssid, active_ssid);
+     }
+
+   changed |= _enm_item_string_set(&id->security, security);
+   changed |= _enm_item_string_set(&id->sub, sub);
+   changed |= _enm_item_string_set(&id->saved_conn_path, saved);
+   changed |= _enm_item_int_set(&id->strength, ap ? ap->strength : 0);
+   changed |= _enm_item_int_set(&id->frequency, ap ? ap->frequency : 0);
+   changed |= _enm_item_bool_set(&id->active, active);
+   changed |= _enm_item_int_set(&id->icon_state, active ? 5 : 1);
+   return changed;
+}
+
+static Eina_Bool
+_enm_item_eth_sync(Enm_Item_Data *id, struct NM_Manager *nm,
+                   struct NM_Device *dev)
+{
+   Eina_Bool changed = EINA_FALSE;
+   const char *ip = NULL;
+   Eina_Bool active = dev &&
+      (dev->type == NM_DEVICE_TYPE_ETHERNET) &&
+      (dev->state >= NM_DEVICE_STATE_ACTIVATED);
+   int icon_state = (dev &&
+      (dev->state >= NM_DEVICE_STATE_ACTIVATED)) ? 5 : 1;
+
+   if (dev) _enm_item_string_set(&id->dev_path, dev->path);
+   if (nm && dev &&
+       nm->state >= NM_STATE_CONNECTED_LOCAL &&
+       nm->active_conn_type == NM_DEVICE_TYPE_ETHERNET &&
+       nm->ip_address)
+     ip = nm->ip_address;
+
+   changed |= _enm_item_string_set(&id->name, dev ? dev->interface : NULL);
+   changed |= _enm_item_string_set(&id->sub, ip);
+   changed |= _enm_item_bool_set(&id->active, active);
+   changed |= _enm_item_int_set(&id->icon_state, icon_state);
+   return changed;
+}
+
+static Eina_Bool
+_enm_item_bt_sync(Enm_Item_Data *id, struct NM_Manager *nm,
+                  struct NM_Bluetooth_Connection *bt,
+                  struct NM_Device *dev)
+{
+   Eina_Bool changed = EINA_FALSE;
+   const char *sub = NULL;
+   Eina_Bool active = EINA_FALSE;
+   int icon_state = dev ? 1 : 0;
+
+   if (bt) _enm_item_string_set(&id->connection_path, bt->path);
+   if (dev) _enm_item_string_set(&id->dev_path, dev->path);
+
+   if (nm && bt && dev &&
+       nm->state >= NM_STATE_CONNECTED_LOCAL &&
+       nm->active_conn_type == NM_DEVICE_TYPE_BLUETOOTH)
+     {
+        if (nm->ip_address) sub = nm->ip_address;
+        if (dev->state >= NM_DEVICE_STATE_ACTIVATED) icon_state = 5;
+     }
+   if (dev && !sub) sub = dev->interface ?: _("Bluetooth");
+
+   if (bt && dev &&
+       dev->state >= NM_DEVICE_STATE_ACTIVATED &&
+       nm && nm->active_conn_type == NM_DEVICE_TYPE_BLUETOOTH &&
+       nm->active_connection_path && dev->active_conn_path &&
+       !strcmp(nm->active_connection_path, dev->active_conn_path))
+     active = EINA_TRUE;
+
+   changed |= _enm_item_string_set(&id->name, bt ? bt->name : NULL);
+   changed |= _enm_item_string_set(&id->sub, sub);
+   changed |= _enm_item_bool_set(&id->active, active);
+   changed |= _enm_item_int_set(&id->icon_state, icon_state);
+   return changed;
+}
+
+static Eina_Bool
+_enm_item_vpn_sync(Enm_Item_Data *id, struct NM_VPN_Connection *vc)
+{
+   Eina_Bool changed = EINA_FALSE;
+   const char *sub = NULL;
+   Eina_Bool active = vc && vc->active_path;
+   int icon_state =
+      (vc && vc->vpn_state == NM_VPN_STATE_ACTIVATED) ? 5 : 1;
+
+   if (vc) _enm_item_string_set(&id->connection_path, vc->path);
+   if (vc && vc->active_path && vc->ip_address) sub = vc->ip_address;
+
+   changed |= _enm_item_string_set(&id->name, vc ? vc->name : NULL);
+   changed |= _enm_item_string_set(&id->sub, sub);
+   changed |= _enm_item_string_set(&id->protocol, vc ?
+      enm_vpn_type_label(vc->conn_type, vc->service_type) : NULL);
+   changed |= _enm_item_bool_set(&id->active, active);
+   changed |= _enm_item_int_set(&id->icon_state, icon_state);
+   return changed;
+}
+
+/* Forward declarations for icon/forget-button factories used in item class
+ * callbacks defined before the factory implementations. */
+static Evas_Object *_enm_ap_icon_new(const Enm_Item_Data *id,
+                                      Evas_Object *parent);
+static Evas_Object *_enm_ap_end_new(const Enm_Item_Data *id,
+                                     Evas_Object *parent);
+static Evas_Object *_enm_eth_icon_new(const Enm_Item_Data *id,
+                                       Evas_Object *parent);
+static Evas_Object *_enm_bt_icon_new(const Enm_Item_Data *id,
+                                      Evas_Object *parent);
 
 /* Genlist item class del callback — frees per-item data */
 static void
@@ -392,26 +589,15 @@ _enm_itc_ap_text_get(void *data, Evas_Object *obj EINA_UNUSED,
 {
    Enm_Item_Data *id = data;
 
+   if (!id) return NULL;
+
    if (!strcmp(part, "elm.text"))
      return id->ssid ? strdup(id->ssid) : NULL;
 
    if (!strcmp(part, "elm.text.sub"))
      {
-        struct NM_Manager *nm = id->nm;
-
-        /* Active AP with a known IP → show the IP */
-        if (nm && id->ap_path && nm->active_ap_path &&
-            !strcmp(id->ap_path, nm->active_ap_path) && nm->ip_address)
-          return strdup(nm->ip_address);
-
-        /* Inactive or no IP → show security type */
-        if (id->ap)
-          {
-             const char *sec = enm_ap_security_to_str(id->ap->wpa_flags,
-                                                       id->ap->rsn_flags);
-             if (sec) return strdup(sec);
-          }
-        return NULL;
+        if (id->sub) return strdup(id->sub);
+        return id->security ? strdup(id->security) : NULL;
      }
 
    return NULL;
@@ -424,17 +610,17 @@ _enm_itc_ap_content_get(void *data, Evas_Object *obj, const char *part)
 {
    Enm_Item_Data *id = data;
 
-   if (!id->ap) return NULL;
+   if (!id) return NULL;
 
    if (!strcmp(part, "elm.swallow.icon"))
      {
         Evas_Object *ic;
 
-        ic = _enm_ap_icon_new(id->nm, id->ap, obj);
+        ic = _enm_ap_icon_new(id, obj);
         return _enm_icon_table_new(obj, ic);
      }
    if (!strcmp(part, "elm.swallow.end"))
-     return _enm_ap_end_new(id->nm, id->ap, obj);
+     return _enm_ap_end_new(id, obj);
    return NULL;
 }
 
@@ -443,26 +629,17 @@ _enm_itc_ap_content_get(void *data, Evas_Object *obj, const char *part)
  * device, or NULL otherwise. */
 static char *
 _enm_itc_eth_text_get(void *data, Evas_Object *obj EINA_UNUSED,
-                       const char *part)
+                      const char *part)
 {
    Enm_Item_Data *id = data;
 
+   if (!id) return NULL;
+
    if (!strcmp(part, "elm.text"))
-     return id->dev ? strdup(id->dev->interface ?: _("Wired")) : NULL;
+     return strdup(id->name ?: _("Wired"));
 
    if (!strcmp(part, "elm.text.sub"))
-     {
-        struct NM_Manager *nm = id->nm;
-
-        /* Show IP only when this ethernet device is the active connection */
-        if (nm && id->dev &&
-            nm->state >= NM_STATE_CONNECTED_LOCAL &&
-            nm->active_conn_type == NM_DEVICE_TYPE_ETHERNET &&
-            nm->ip_address)
-          return strdup(nm->ip_address);
-
-        return NULL;
-     }
+     return id->sub ? strdup(id->sub) : NULL;
 
    return NULL;
 }
@@ -473,13 +650,13 @@ _enm_itc_eth_content_get(void *data, Evas_Object *obj, const char *part)
 {
    Enm_Item_Data *id = data;
 
-   if (!id->dev) return NULL;
+   if (!id) return NULL;
 
    if (!strcmp(part, "elm.swallow.icon"))
      {
         Evas_Object *ic;
 
-        ic = _enm_eth_icon_new(id->dev, obj);
+        ic = _enm_eth_icon_new(id, obj);
         return _enm_icon_table_new(obj, ic);
      }
    return NULL;
@@ -491,21 +668,13 @@ _enm_itc_bt_text_get(void *data, Evas_Object *obj EINA_UNUSED,
 {
    Enm_Item_Data *id = data;
 
+   if (!id) return NULL;
+
    if (!strcmp(part, "elm.text"))
-     return id->bt ? strdup(id->bt->name ?: _("Bluetooth")) : NULL;
+     return strdup(id->name ?: _("Bluetooth"));
 
    if (!strcmp(part, "elm.text.sub"))
-     {
-        struct NM_Manager *nm = id->nm;
-
-        if (nm && id->bt && id->dev &&
-            nm->state >= NM_STATE_CONNECTED_LOCAL &&
-            nm->active_conn_type == NM_DEVICE_TYPE_BLUETOOTH &&
-            nm->ip_address)
-          return strdup(nm->ip_address);
-
-        return id->dev ? strdup(id->dev->interface ?: _("Bluetooth")) : NULL;
-     }
+     return id->sub ? strdup(id->sub) : NULL;
 
    return NULL;
 }
@@ -515,13 +684,13 @@ _enm_itc_bt_content_get(void *data, Evas_Object *obj, const char *part)
 {
    Enm_Item_Data *id = data;
 
-   if (!id->bt) return NULL;
+   if (!id) return NULL;
 
    if (!strcmp(part, "elm.swallow.icon"))
      {
         Evas_Object *ic;
 
-        ic = _enm_bt_icon_new(id->nm, id->bt, id->dev, obj);
+        ic = _enm_bt_icon_new(id, obj);
         return _enm_icon_table_new(obj, ic);
      }
    return NULL;
@@ -661,20 +830,71 @@ static char *
 _enm_itc_vpn_text_get(void *data, Evas_Object *obj EINA_UNUSED,
                        const char *part)
 {
-   struct NM_VPN_Connection *vc = data;
+   Enm_Item_Data *id = data;
+
+   if (!id) return NULL;
 
    if (!strcmp(part, "elm.text"))
-     return strdup(vc->name ? vc->name : _("VPN"));
+     return strdup(id->name ?: _("VPN"));
    if (!strcmp(part, "elm.text.sub"))
+     return id->sub ? strdup(id->sub) : NULL;
+   if (!strcmp(part, "elm.text.protocol"))
+     return id->protocol ? strdup(id->protocol) : NULL;
+   return NULL;
+}
+
+struct _Enm_Vpn_Ref
+{
+   const char *connection_path; /* stringshare */
+};
+
+static struct _Enm_Vpn_Ref *
+_enm_vpn_ref_new(const char *connection_path)
+{
+   struct _Enm_Vpn_Ref *ref;
+
+   if (!connection_path) return NULL;
+   ref = E_NEW(struct _Enm_Vpn_Ref, 1);
+   if (!ref) return NULL;
+   ref->connection_path = eina_stringshare_add(connection_path);
+   if (!ref->connection_path)
      {
-        /* Subtitle is just the tunnel IP when active. */
-        if (vc->active_path && vc->ip_address)
-          return strdup(vc->ip_address);
+        free(ref);
         return NULL;
      }
-   if (!strcmp(part, "elm.text.protocol"))
-     return strdup(enm_vpn_type_label(vc->conn_type, vc->service_type));
-   return NULL;
+   return ref;
+}
+
+static void
+_enm_vpn_ref_free(struct _Enm_Vpn_Ref *ref)
+{
+   if (!ref) return;
+   eina_stringshare_del(ref->connection_path);
+   free(ref);
+}
+
+static struct NM_VPN_Connection *
+_enm_vpn_ref_get(const struct _Enm_Vpn_Ref *ref)
+{
+   E_NM_Module_Context *ctxt = networkmanager_mod ?
+       networkmanager_mod->data : NULL;
+
+   if (!ctxt || !ctxt->nm || !ref || !ref->connection_path) return NULL;
+   return enm_vpn_find_by_path(ctxt->nm, ref->connection_path);
+}
+
+static void
+_enm_vpn_ref_free_cb(void *data, Evas *e EINA_UNUSED,
+                     Evas_Object *obj EINA_UNUSED,
+                     void *event_info EINA_UNUSED)
+{
+   _enm_vpn_ref_free(data);
+}
+
+static void
+_enm_vpn_ref_menu_free_cb(void *obj)
+{
+   _enm_vpn_ref_free(e_object_data_get(E_OBJECT(obj)));
 }
 
 /* Forward declaration needed for _enm_itc_vpn_content_get */
@@ -685,8 +905,10 @@ static void _enm_vpn_forget_btn_click_cb(void *data, Evas_Object *o EINA_UNUSED,
 static Evas_Object *
 _enm_itc_vpn_content_get(void *data, Evas_Object *obj, const char *part)
 {
-   struct NM_VPN_Connection *vc = data;
+   Enm_Item_Data *id = data;
    E_NM_Instance *inst = evas_object_data_get(obj, "instance");
+
+   if (!id) return NULL;
 
    if (!strcmp(part, "elm.swallow.icon"))
      {
@@ -695,18 +917,26 @@ _enm_itc_vpn_content_get(void *data, Evas_Object *obj, const char *part)
         Evas_Object *ic = elm_icon_add(obj);
         if (!ic) return NULL;
         elm_icon_standard_set(ic,
-            vc->vpn_state == NM_VPN_STATE_ACTIVATED
-              ? "security-high" : "security-low");
+            id->icon_state == 5 ? "security-high" : "security-low");
         evas_object_size_hint_min_set(ic, ELM_SCALE_SIZE(24), ELM_SCALE_SIZE(24));
         return ic;
      }
    if (!strcmp(part, "elm.swallow.end"))
      {
         /* Forget (delete) button — same edit-delete icon used by wifi rows. */
+        struct _Enm_Vpn_Ref *ref;
         Evas_Object *btn = _enm_icon_button_new(obj, "edit-delete");
         if (!btn) return NULL;
+        ref = _enm_vpn_ref_new(id->connection_path);
+        if (!ref)
+          {
+             evas_object_del(btn);
+             return NULL;
+          }
         evas_object_smart_callback_add(btn, "clicked",
-                                       _enm_vpn_forget_btn_click_cb, vc);
+                                       _enm_vpn_forget_btn_click_cb, ref);
+        evas_object_event_callback_add(btn, EVAS_CALLBACK_DEL,
+                                       _enm_vpn_ref_free_cb, ref);
         evas_object_data_set(btn, "instance", inst);
         evas_object_propagate_events_set(btn, EINA_FALSE);
         return btn;
@@ -721,10 +951,11 @@ static void
 _enm_vpn_menu_autoconn_cb(void *data, E_Menu *m EINA_UNUSED,
                            E_Menu_Item *mi)
 {
-   struct NM_VPN_Connection *vc = data;
+   struct _Enm_Vpn_Ref *ref = data;
+   struct NM_VPN_Connection *vc = _enm_vpn_ref_get(ref);
    E_NM_Module_Context *ctxt = networkmanager_mod ?
        networkmanager_mod->data : NULL;
-   if (!ctxt || !ctxt->nm) return;
+   if (!ctxt || !ctxt->nm || !vc) return;
    enm_vpn_set_autoconnect(ctxt->nm, vc, e_menu_item_toggle_get(mi));
 }
 
@@ -822,7 +1053,10 @@ static void
 _enm_vpn_menu_forget_cb(void *data, E_Menu *m EINA_UNUSED,
                          E_Menu_Item *mi EINA_UNUSED)
 {
-   _enm_vpn_show_forget_dialog(data);
+   struct _Enm_Vpn_Ref *ref = data;
+   struct NM_VPN_Connection *vc = _enm_vpn_ref_get(ref);
+
+   if (vc) _enm_vpn_show_forget_dialog(vc);
 }
 
 /* "edit-delete" forget button on each VPN row (mirrors the wifi forget UX). */
@@ -830,9 +1064,14 @@ static void
 _enm_vpn_forget_btn_click_cb(void *data, Evas_Object *o,
                               void *einfo EINA_UNUSED)
 {
+   struct _Enm_Vpn_Ref *ref = data;
+   struct NM_VPN_Connection *vc = _enm_vpn_ref_get(ref);
    E_NM_Instance *inst = evas_object_data_get(o, "instance");
+
+   if (!inst || !vc) return;
+   /* enm_popup_del() destroys o and frees ref, so don't touch either after. */
    enm_popup_del(inst);
-   _enm_vpn_show_forget_dialog(data);
+   _enm_vpn_show_forget_dialog(vc);
 }
 
 /* Genlist "clicked,right" smart callback: pops the VPN context menu for
@@ -843,7 +1082,9 @@ _enm_vpn_genlist_clicked_right_cb(void *data, Evas_Object *gl EINA_UNUSED,
 {
    E_NM_Instance *inst = data;
    Elm_Object_Item *it = event_info;
+   Enm_Item_Data *id;
    struct NM_VPN_Connection *vc;
+   struct _Enm_Vpn_Ref *ref;
    E_Menu *m;
    E_Menu_Item *mi;
    Evas_Coord x, y;
@@ -851,25 +1092,36 @@ _enm_vpn_genlist_clicked_right_cb(void *data, Evas_Object *gl EINA_UNUSED,
    if (!it) return;
    if (elm_genlist_item_item_class_get(it) != inst->ui.popup.itc_vpn) return;
 
-   vc = elm_object_item_data_get(it);
+   id = elm_object_item_data_get(it);
+   vc = _enm_item_vpn_get(inst->ctxt->nm, id);
    if (!vc) return;
+
+   ref = _enm_vpn_ref_new(id->connection_path);
+   if (!ref) return;
 
    evas_pointer_canvas_xy_get(evas_object_evas_get(gl), &x, &y);
 
    m = e_menu_new();
+   if (!m)
+     {
+        _enm_vpn_ref_free(ref);
+        return;
+     }
+   e_object_data_set(E_OBJECT(m), ref);
+   e_object_free_attach_func_set(E_OBJECT(m), _enm_vpn_ref_menu_free_cb);
 
    mi = e_menu_item_new(m);
    e_menu_item_label_set(mi, _("Connect automatically"));
    e_menu_item_check_set(mi, EINA_TRUE);
    e_menu_item_toggle_set(mi, vc->autoconnect);
-   e_menu_item_callback_set(mi, _enm_vpn_menu_autoconn_cb, vc);
+   e_menu_item_callback_set(mi, _enm_vpn_menu_autoconn_cb, ref);
 
    mi = e_menu_item_new(m);
    e_menu_item_separator_set(mi, EINA_TRUE);
 
    mi = e_menu_item_new(m);
    e_menu_item_label_set(mi, _("Forget"));
-   e_menu_item_callback_set(mi, _enm_vpn_menu_forget_cb, vc);
+   e_menu_item_callback_set(mi, _enm_vpn_menu_forget_cb, ref);
 
    e_menu_activate_mouse(m, e_zone_current_get(),
                          x, y, 1, 1,
@@ -931,11 +1183,11 @@ _enm_itc_group_wifi_content_get(void *data, Evas_Object *obj,
    E_NM_Instance *inst = data;
    Evas_Object *ck;
 
-   if (!inst || !inst->ctxt || !inst->ctxt->nm) return NULL;
+   if (!inst) return NULL;
    if (strcmp(part, "elm.swallow.end")) return NULL;
 
    ck = elm_check_add(obj);
-   elm_check_state_set(ck, inst->ctxt->nm->wireless_enabled);
+   elm_check_state_set(ck, inst->ui.popup.group_wifi_enabled);
    evas_object_smart_callback_add(ck, "changed", _enm_wifi_toggle_changed, inst);
    evas_object_propagate_events_set(ck, EINA_FALSE);
    evas_object_show(ck);
@@ -950,39 +1202,8 @@ _enm_deselect_timer_cb(void *data)
    if (inst->ui.popup.deselect_item)
      {
         Elm_Object_Item *it = inst->ui.popup.deselect_item;
-        Eina_Bool keep_selected = EINA_FALSE;
-        const Elm_Genlist_Item_Class *icl;
 
-        icl = elm_genlist_item_item_class_get(it);
-        if (icl == inst->ui.popup.itc_vpn)
-          {
-             struct NM_VPN_Connection *vc = elm_object_item_data_get(it);
-             keep_selected = !!(vc && vc->active_path);
-          }
-        else
-          {
-             Enm_Item_Data *id = elm_object_item_data_get(it);
-
-             if (id && id->nm)
-               {
-                  if (id->ap)
-                    keep_selected = _enm_ssid_is_active(id->nm, id->ap->ssid);
-                  else if (id->bt && id->dev)
-                    keep_selected =
-                       (id->dev->state >= NM_DEVICE_STATE_ACTIVATED) &&
-                       (id->nm->active_conn_type == NM_DEVICE_TYPE_BLUETOOTH) &&
-                       id->nm->active_connection_path &&
-                       id->dev->active_conn_path &&
-                       !strcmp(id->nm->active_connection_path,
-                               id->dev->active_conn_path);
-                  else if (id->dev)
-                    keep_selected =
-                       (id->dev->type == NM_DEVICE_TYPE_ETHERNET) &&
-                       (id->dev->state >= NM_DEVICE_STATE_ACTIVATED);
-               }
-          }
-
-        if (!keep_selected)
+        if (!_enm_item_is_active(inst, it))
           elm_genlist_item_selected_set(it, EINA_FALSE);
      }
    inst->ui.popup.deselect_item = NULL;
@@ -1006,40 +1227,22 @@ _enm_item_clicked_cb(void *data, Evas_Object *obj EINA_UNUSED,
 {
    E_NM_Instance *inst = data;
    Elm_Object_Item *it = event_info;
+   const Elm_Genlist_Item_Class *icl;
    Enm_Item_Data *id;
    struct NM_Manager *nm;
    struct NM_Device *dev;
-   Eina_Bool selected = elm_genlist_item_selected_get(it);
+   struct NM_Access_Point *ap;
+   Eina_Bool selected;
 
    if (!it) return;
    if (inst->ui.popup.syncing_selection) return;
-   /* VPN rows carry a struct NM_VPN_Connection*, not Enm_Item_Data*.
-    * Dispatch them inline and bail before any cast-as-Enm_Item_Data. */
-   if (elm_genlist_item_item_class_get(it) == inst->ui.popup.itc_vpn)
-     {
-        struct NM_VPN_Connection *vc = elm_object_item_data_get(it);
-        E_NM_Module_Context *ctxt = networkmanager_mod ?
-            networkmanager_mod->data : NULL;
-        _enm_deselect_timer_schedule(inst, it);
-        if (ctxt && ctxt->nm && vc)
-          {
-             /* Tap on an active row disconnects; tap on an inactive row
-              * activates.  Mirrors the wifi/ethernet row-tap UX. */
-             if (vc->active_path)
-               {
-                  L("NM: VPN row tapped (active): deactivating '%s'",
-                    vc->name ?: "?");
-                  if (!selected) enm_vpn_deactivate(ctxt->nm, vc);
-               }
-             else
-               {
-                  L("NM: VPN row tapped (inactive): activating '%s'",
-                    vc->name ?: "?");
-                  if (selected) enm_vpn_activate(ctxt->nm, vc);
-               }
-          }
-        return;
-     }
+   selected = elm_genlist_item_selected_get(it);
+   icl = elm_genlist_item_item_class_get(it);
+   if ((icl != inst->ui.popup.itc_vpn) &&
+       (icl != inst->ui.popup.itc_ap) &&
+       (icl != inst->ui.popup.itc_bt) &&
+       (icl != inst->ui.popup.itc_eth))
+     return;
    /* Delay deselect so the user sees their click landed. */
    _enm_deselect_timer_schedule(inst, it);
    id = elm_object_item_data_get(it);
@@ -1048,15 +1251,40 @@ _enm_item_clicked_cb(void *data, Evas_Object *obj EINA_UNUSED,
    nm = inst->ctxt->nm;
    if (!nm) return;
 
-   if (id->bt)
+   if (icl == inst->ui.popup.itc_vpn)
      {
-        if (!id->dev || !id->connection_path) return;
+        struct NM_VPN_Connection *vc = _enm_item_vpn_get(nm, id);
+
+        if (!vc) return;
+        /* Tap on an active row disconnects; tap on an inactive row
+         * activates.  Mirrors the wifi/ethernet row-tap UX. */
+        if (vc->active_path)
+          {
+             L("NM: VPN row tapped (active): deactivating '%s'",
+               vc->name ?: "?");
+             if (!selected) enm_vpn_deactivate(nm, vc);
+          }
+        else
+          {
+             L("NM: VPN row tapped (inactive): activating '%s'",
+               vc->name ?: "?");
+             if (selected) enm_vpn_activate(nm, vc);
+          }
+        return;
+     }
+
+   if (icl == inst->ui.popup.itc_bt)
+     {
+        struct NM_Bluetooth_Connection *bt = _enm_item_bt_get(nm, id);
+
+        dev = _enm_item_dev_get(nm, id);
+        if (!bt || !dev || !id->connection_path) return;
 
         if (nm->active_conn_type == NM_DEVICE_TYPE_BLUETOOTH &&
-            id->dev->state >= NM_DEVICE_STATE_ACTIVATED)
+            dev->state >= NM_DEVICE_STATE_ACTIVATED)
           {
              L("NM: Disconnect bluetooth connection %s",
-               id->bt->name ?: id->connection_path);
+               bt->name ?: id->connection_path);
              if (!selected) enm_ap_disconnect(nm);
           }
         else
@@ -1064,22 +1292,22 @@ _enm_item_clicked_cb(void *data, Evas_Object *obj EINA_UNUSED,
              enm_disconnect_type(nm, NM_DEVICE_TYPE_ETHERNET);
              enm_disconnect_type(nm, NM_DEVICE_TYPE_WIFI);
              L("NM: Connect bluetooth profile %s on device %s",
-               id->bt->name ?: id->connection_path,
-               id->dev->interface ?: id->dev->path);
-             if (selected) enm_bluetooth_connect(nm, id->dev, id->connection_path);
+               bt->name ?: id->connection_path,
+               dev->interface ?: dev->path);
+             if (selected) enm_bluetooth_connect(nm, dev, id->connection_path);
           }
         return;
      }
 
-   if (!id->ap)
+   if (icl == inst->ui.popup.itc_eth)
      {
-        if (!id->dev || id->dev->type != NM_DEVICE_TYPE_ETHERNET) return;
+        dev = _enm_item_dev_get(nm, id);
+        if (!dev || dev->type != NM_DEVICE_TYPE_ETHERNET) return;
 
-        if (id->dev->state >= NM_DEVICE_STATE_ACTIVATED &&
-            id->dev->active_conn_path)
+        if (dev->state >= NM_DEVICE_STATE_ACTIVATED && dev->active_conn_path)
           {
              L("NM: Disconnect ethernet device %s",
-               id->dev->interface ?: id->dev->path);
+               dev->interface ?: dev->path);
              if (!selected) enm_disconnect_type(nm, NM_DEVICE_TYPE_ETHERNET);
           }
         else
@@ -1087,16 +1315,19 @@ _enm_item_clicked_cb(void *data, Evas_Object *obj EINA_UNUSED,
              enm_disconnect_type(nm, NM_DEVICE_TYPE_BLUETOOTH);
              enm_disconnect_type(nm, NM_DEVICE_TYPE_WIFI);
              L("NM: Connect ethernet device %s",
-               id->dev->interface ?: id->dev->path);
-             if (selected) enm_ethernet_connect(nm, id->dev);
+               dev->interface ?: dev->path);
+             if (selected) enm_ethernet_connect(nm, dev);
           }
         return;
      }
 
+   ap = _enm_item_ap_get(nm, id);
+   if (!ap) return;
+
    /* If this AP's SSID is currently active, disconnect */
-   if (nm->active_ap_path && _enm_ssid_is_active(nm, id->ap->ssid))
+   if (nm->active_ap_path && _enm_ssid_is_active(nm, ap->ssid))
      {
-        L("NM: Disconnect from %s", id->ap->ssid ?: id->ap_path);
+        L("NM: Disconnect from %s", ap->ssid ?: id->ap_path);
         if (!selected) enm_ap_disconnect(nm);
         return;
      }
@@ -1107,14 +1338,14 @@ _enm_item_clicked_cb(void *data, Evas_Object *obj EINA_UNUSED,
         struct NM_Access_Point *a;
         EINA_INLIST_FOREACH(dev->access_points, a)
           {
-            if (a == id->ap)
+            if (a == ap)
                {
                   enm_disconnect_type(nm, NM_DEVICE_TYPE_ETHERNET);
                   enm_disconnect_type(nm, NM_DEVICE_TYPE_BLUETOOTH);
                   L("NM: Connect to %s on device %s",
-                    id->ap->ssid ?: id->ap_path,
+                    ap->ssid ?: id->ap_path,
                     dev->interface ?: dev->path);
-                  if (selected) enm_ap_connect(nm, dev, id->ap);
+                  if (selected) enm_ap_connect(nm, dev, ap);
                   return;
                }
           }
@@ -1122,8 +1353,7 @@ _enm_item_clicked_cb(void *data, Evas_Object *obj EINA_UNUSED,
 }
 
 static Evas_Object *
-_enm_ap_icon_new(struct NM_Manager *nm, struct NM_Access_Point *ap,
-                  Evas_Object *parent)
+_enm_ap_icon_new(const Enm_Item_Data *id, Evas_Object *parent)
 {
    Edje_Message_Int_Set *msg;
    Evas_Object *icon, *ed;
@@ -1135,15 +1365,15 @@ _enm_ap_icon_new(struct NM_Manager *nm, struct NM_Access_Point *ap,
    evas_object_size_hint_align_set(icon, EVAS_HINT_FILL, EVAS_HINT_FILL);
    ed = elm_layout_edje_get(icon);
 
-   /* Map active AP to ONLINE(5), otherwise IDLE(1) — ConnMan theme values */
-   state_val = (ap->ssid && _enm_ssid_is_active(nm, ap->ssid)) ? 5 : 1;
+   /* Map active AP to ONLINE(5), otherwise IDLE(1) - ConnMan theme values */
+   state_val = id->icon_state;
 
    msg = malloc(sizeof(*msg) + sizeof(int));
    if (msg)
      {
         msg->count = 2;
         msg->val[0] = state_val;
-        msg->val[1] = ap->strength;
+        msg->val[1] = id->strength;
         edje_object_message_send(ed, EDJE_MESSAGE_INT_SET, 1, msg);
         free(msg);
      }
@@ -1153,7 +1383,7 @@ _enm_ap_icon_new(struct NM_Manager *nm, struct NM_Access_Point *ap,
       const char *sec;
       char secbuf[128];
 
-      sec = enm_ap_security_to_str(ap->wpa_flags, ap->rsn_flags);
+      sec = id->security;
       if (sec && strcmp(sec, "open"))
         {
            if (!strcmp(sec, "wpa") || !strcmp(sec, "wpa2") || !strcmp(sec, "sae"))
@@ -1171,13 +1401,13 @@ _enm_ap_icon_new(struct NM_Manager *nm, struct NM_Access_Point *ap,
    }
 
    /* Set frequency band label */
-   if (ap->frequency > 0)
+   if (id->frequency > 0)
      {
         const char *band;
 
-        if (ap->frequency >= 5925)
+        if (id->frequency >= 5925)
           band = "6";
-        else if (ap->frequency >= 3000)
+        else if (id->frequency >= 3000)
           band = "5";
         else
           band = "2.4";
@@ -1190,9 +1420,8 @@ _enm_ap_icon_new(struct NM_Manager *nm, struct NM_Access_Point *ap,
 
 struct _Enm_Forget_Data
 {
-   struct NM_Manager *nm;
    const char *connection_path; /* stringshare */
-   const char *ssid;            /* stringshare — for optimistic hash removal */
+   const char *ssid;            /* stringshare - for optimistic hash removal */
 };
 
 static void
@@ -1200,30 +1429,39 @@ _enm_forget_click_cb(void *data, Evas_Object *obj EINA_UNUSED,
                      void *event_info EINA_UNUSED)
 {
    struct _Enm_Forget_Data *fd = data;
-   struct NM_Manager *nm = fd->nm;
-   /* Take a ref now: enm_mod_aps_update_now() may delete the forget button
+   E_NM_Module_Context *ctxt = networkmanager_mod ?
+       networkmanager_mod->data : NULL;
+   struct NM_Manager *nm = ctxt ? ctxt->nm : NULL;
+   /* Take refs now: enm_mod_aps_update_now() may delete the forget button
     * widget (replacing it with NULL), which fires EVAS_CALLBACK_DEL and frees
-    * fd — including its connection_path stringshare — before we use it. */
+    * fd - including its stringshares - before we use them. */
    const char *conn_path = eina_stringshare_ref(fd->connection_path);
+   const char *ssid = fd->ssid ? eina_stringshare_ref(fd->ssid) : NULL;
 
-   L("NM: Forget connection: %s (ssid=%s)", conn_path, fd->ssid ?: "(null)");
+   L("NM: Forget connection: %s (ssid=%s)", conn_path, ssid ?: "(null)");
+   if (!nm)
+     {
+        eina_stringshare_del(conn_path);
+        eina_stringshare_del(ssid);
+        return;
+     }
 
    /* Optimistic update: remove SSID from local hash immediately so the
     * forget icon disappears at once without waiting for D-Bus round trips.
     * The authoritative refresh happens later via the ConnectionRemoved signal. */
-   if (nm->saved_connections && fd->ssid)
-     eina_hash_del_by_key(nm->saved_connections, fd->ssid);
+   if (nm->saved_connections && ssid)
+     eina_hash_del_by_key(nm->saved_connections, ssid);
 
-   /* Rebuild all open popups right now, bypassing the 0.5s throttle timer.
-    * This deletes the forget button widget, which frees fd — do not touch
-    * fd after this point. */
+   /* Rebuild all open popups right now.  This deletes the forget button
+    * widget, which frees fd - do not touch fd after this point. */
    enm_mod_aps_update_now();
 
-   /* Kick off the actual async delete — ConnectionRemoved signal will
+   /* Kick off the actual async delete - ConnectionRemoved signal will
     * trigger enm_saved_connections_get once NM has committed the removal. */
    enm_config_fields_clear_for_connection(conn_path);
    enm_connection_delete(nm, conn_path);
    eina_stringshare_del(conn_path);
+   eina_stringshare_del(ssid);
 }
 
 static void
@@ -1238,40 +1476,23 @@ _enm_forget_data_free_cb(void *data, Evas *e EINA_UNUSED,
 }
 
 static Evas_Object *
-_enm_ap_end_new(struct NM_Manager *nm, struct NM_Access_Point *ap,
-                Evas_Object *parent)
+_enm_ap_end_new(const Enm_Item_Data *id, Evas_Object *parent)
 {
    Evas_Object *end;
-   const char *conn_path;
    struct _Enm_Forget_Data *fd;
 
    /* Only show forget for saved (known) networks */
-   if (!nm->saved_connections || !ap->ssid)
-     {
-        L("NM: forget: no hash (%p) or no ssid (%p)", nm->saved_connections, ap->ssid);
-        return NULL;
-     }
-
-   conn_path = eina_hash_find(nm->saved_connections, ap->ssid);
-   if (!conn_path)
-     {
-        L("NM: forget: ssid '%s' not in saved_connections hash (size=%d)",
-          ap->ssid, nm->saved_connections ? eina_hash_population(nm->saved_connections) : -1);
-        return NULL;
-     }
-
-   L("NM: forget: creating button for ssid '%s' -> %s", ap->ssid, conn_path);
+   if (!id || !id->saved_conn_path || !id->ssid) return NULL;
 
    fd = malloc(sizeof(*fd));
    if (!fd) return NULL;
-   fd->nm = nm;
-   fd->connection_path = eina_stringshare_add(conn_path);
+   fd->connection_path = eina_stringshare_add(id->saved_conn_path);
    if (!fd->connection_path)
      {
         free(fd);
         return NULL;
      }
-   fd->ssid = eina_stringshare_add(ap->ssid);
+   fd->ssid = eina_stringshare_add(id->ssid);
 
    end = _enm_icon_button_new(parent, "edit-delete");
    if (!end)
@@ -1289,7 +1510,7 @@ _enm_ap_end_new(struct NM_Manager *nm, struct NM_Access_Point *ap,
 }
 
 static Evas_Object *
-_enm_eth_icon_new(struct NM_Device *dev, Evas_Object *parent)
+_enm_eth_icon_new(const Enm_Item_Data *id, Evas_Object *parent)
 {
    Edje_Message_Int_Set *msg;
    Evas_Object *icon, *ed;
@@ -1301,8 +1522,8 @@ _enm_eth_icon_new(struct NM_Device *dev, Evas_Object *parent)
    evas_object_size_hint_align_set(icon, EVAS_HINT_FILL, EVAS_HINT_FILL);
    ed = elm_layout_edje_get(icon);
 
-   /* NM device state >= activated → ONLINE(5), otherwise IDLE(1) */
-   state_val = (dev->state >= NM_DEVICE_STATE_ACTIVATED) ? 5 : 1;
+   /* NM device state >= activated -> ONLINE(5), otherwise IDLE(1) */
+   state_val = id->icon_state;
 
    msg = malloc(sizeof(*msg) + sizeof(int));
    if (msg)
@@ -1318,26 +1539,17 @@ _enm_eth_icon_new(struct NM_Device *dev, Evas_Object *parent)
 }
 
 static Evas_Object *
-_enm_bt_icon_new(struct NM_Manager *nm, struct NM_Bluetooth_Connection *bc,
-                 struct NM_Device *dev, Evas_Object *parent)
+_enm_bt_icon_new(const Enm_Item_Data *id, Evas_Object *parent)
 {
    Edje_Message_Int_Set *msg;
    Evas_Object *icon, *ed;
-   int state_val = 0;
+   int state_val = id->icon_state;
 
    icon = elm_layout_add(parent);
    _enm_theme_layout_file_set(icon, "icon/bluetooth");
    evas_object_size_hint_weight_set(icon, EVAS_HINT_EXPAND, EVAS_HINT_EXPAND);
    evas_object_size_hint_align_set(icon, EVAS_HINT_FILL, EVAS_HINT_FILL);
    ed = elm_layout_edje_get(icon);
-
-   if (nm && bc && dev &&
-       nm->state >= NM_STATE_CONNECTED_LOCAL &&
-       nm->active_conn_type == NM_DEVICE_TYPE_BLUETOOTH &&
-       dev->state >= NM_DEVICE_STATE_ACTIVATED)
-     state_val = 5;
-   else if (dev)
-     state_val = 1;
 
    msg = malloc(sizeof(*msg) + sizeof(int));
    if (msg)
@@ -1399,10 +1611,10 @@ struct _Popup_Entry
       ENM_ENTRY_WIFI,
       ENM_ENTRY_BLUETOOTH
    } kind;
-   const char *label;   /* SSID or interface name — owned by AP/dev, do not free */
+   const char *label;   /* SSID or interface name - owned by AP/dev, do not free */
    const char *ap_path; /* stringshare AP path for wifi, NULL for ethernet */
    const char *connection_path; /* stringshare settings path for bluetooth */
-   struct NM_Access_Point *ap; /* NULL for ethernet */
+   struct NM_Access_Point *ap; /* only for wifi */
    struct NM_Device       *dev; /* only for ethernet */
    struct NM_Bluetooth_Connection *bt;
 };
@@ -1534,47 +1746,24 @@ _enm_has_bt_entries(struct NM_Manager *nm)
    return EINA_FALSE;
 }
 
+/* Whether a real row reflects the currently active connection.  Group
+ * headers have no selection. */
 static Eina_Bool
-_enm_popup_item_should_be_selected(E_NM_Instance *inst,
-                                   Elm_Object_Item *it)
+_enm_item_is_active(E_NM_Instance *inst, Elm_Object_Item *it)
 {
    const Elm_Genlist_Item_Class *icl;
+   Enm_Item_Data *id;
 
-   if (!it) return EINA_FALSE;
-
+   if (!inst || !it) return EINA_FALSE;
    icl = elm_genlist_item_item_class_get(it);
-   if (icl == inst->ui.popup.itc_vpn)
-     {
-        struct NM_VPN_Connection *vc = elm_object_item_data_get(it);
-        return !!(vc && vc->active_path);
-     }
-
-   if ((icl == inst->ui.popup.itc_group) ||
-       (icl == inst->ui.popup.itc_group_wifi) ||
-       (icl == inst->ui.popup.itc_group_vpn))
+   if ((icl != inst->ui.popup.itc_vpn) &&
+       (icl != inst->ui.popup.itc_ap) &&
+       (icl != inst->ui.popup.itc_bt) &&
+       (icl != inst->ui.popup.itc_eth))
      return EINA_FALSE;
 
-   {
-      Enm_Item_Data *id = elm_object_item_data_get(it);
-
-      if (!id || !id->nm) return EINA_FALSE;
-
-      if (id->ap)
-        return _enm_ssid_is_active(id->nm, id->ap->ssid);
-
-      if (id->bt && id->dev)
-        return (id->dev->state >= NM_DEVICE_STATE_ACTIVATED) &&
-           (id->nm->active_conn_type == NM_DEVICE_TYPE_BLUETOOTH) &&
-           id->nm->active_connection_path &&
-           id->dev->active_conn_path &&
-           !strcmp(id->nm->active_connection_path, id->dev->active_conn_path);
-
-      if (id->dev)
-        return (id->dev->type == NM_DEVICE_TYPE_ETHERNET) &&
-           (id->dev->state >= NM_DEVICE_STATE_ACTIVATED);
-   }
-
-   return EINA_FALSE;
+   id = elm_object_item_data_get(it);
+   return id && id->active;
 }
 
 static void
@@ -1591,11 +1780,31 @@ _enm_popup_selection_sync(E_NM_Instance *inst)
         Eina_Bool want_selected;
 
         next = elm_genlist_item_next_get(it);
-        want_selected = _enm_popup_item_should_be_selected(inst, it);
+        want_selected = _enm_item_is_active(inst, it);
         if (elm_genlist_item_selected_get(it) != want_selected)
           elm_genlist_item_selected_set(it, want_selected);
      }
    inst->ui.popup.syncing_selection = EINA_FALSE;
+}
+
+static Elm_Object_Item *
+_enm_section_group_add(E_NM_Instance *inst,
+                       const Elm_Genlist_Item_Class *itc,
+                       const void *data,
+                       Elm_Object_Item *before)
+{
+   Elm_Object_Item *it;
+
+   if (before)
+     it = elm_genlist_item_insert_before(inst->ui.popup.genlist, itc, data,
+                                         NULL, before,
+                                         ELM_GENLIST_ITEM_GROUP, NULL, NULL);
+   else
+     it = elm_genlist_item_append(inst->ui.popup.genlist, itc, data, NULL,
+                                  ELM_GENLIST_ITEM_GROUP, NULL, NULL);
+   if (it)
+     elm_genlist_item_select_mode_set(it, ELM_OBJECT_SELECT_MODE_DISPLAY_ONLY);
+   return it;
 }
 
 /* Drop a tracked group-header pointer if it matches.  Used in the orphan
@@ -1621,11 +1830,13 @@ _enm_drop_group_if(E_NM_Instance *inst, Elm_Object_Item *it)
  * boundary.
  *
  * Identity per row:
- *   - ethernet: Enm_Item_Data.dev pointer (stable per device)
+ *   - ethernet: Enm_Item_Data.dev_path stringshare (stable per device)
+ *   - bluetooth: Enm_Item_Data.connection_path stringshare
  *   - wifi:     Enm_Item_Data.ssid stringshare (stable per SSID, while the
- *               concrete "best AP" struct backing it can change across
- *               scans — we refresh id->ap and id->ap_path on reuse)
- *   - VPN:      NM_VPN_Connection.path stringshare
+ *               concrete "best AP" behind it can be replaced across scans --
+ *               the row snapshots its rendered fields and keeps id->ap_path
+ *               for actions)
+ *   - VPN:      Enm_Item_Data.connection_path stringshare
  *   - groups:   the per-instance itc pointer (one of each per popup)
  */
 static void
@@ -1634,8 +1845,10 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
    Evas_Object *gl = inst->ui.popup.genlist;
    struct _Popup_Entry desired[256];
    int want_n, i, eth_count = 0,/* wifi_count = 0,*/ bt_count = 0;
+   Eina_Bool need_eth, need_wifi, need_bt;
    Eina_Hash *eth_idx, *ap_idx, *bt_idx, *vpn_idx;
    Eina_List *orphans = NULL;
+   const char *active_ssid = NULL;
    Elm_Object_Item *it, *prev;
    Eina_Iterator *itr;
 
@@ -1660,15 +1873,18 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
         if (desired[i].kind == ENM_ENTRY_BLUETOOTH) bt_count++;
         else eth_count++;
      }
+   need_eth = eth_count > 0;
+   need_wifi = _enm_has_wifi_device(nm);
+   need_bt = (bt_count > 0) || _enm_has_bt_entries(nm);
 
    /* ------------------------------------------------------------------
     * Pass 1: index every existing row by its identity.  Group headers
     * already live on inst->ui.popup.group_*, so they're skipped here.
     * ------------------------------------------------------------------ */
-   eth_idx = eina_hash_pointer_new(NULL);   /* key: NM_Device *      */
+   eth_idx = eina_hash_string_superfast_new(NULL); /* key: device path    */
    ap_idx  = eina_hash_string_superfast_new(NULL); /* key: ssid stringshare */
    bt_idx  = eina_hash_string_superfast_new(NULL); /* key: settings path */
-   vpn_idx = eina_hash_string_superfast_new(NULL); /* key: vc->path        */
+   vpn_idx = eina_hash_string_superfast_new(NULL); /* key: settings path */
 
    it = elm_genlist_first_item_get(gl);
    while (it)
@@ -1678,7 +1894,7 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
         if (icl == inst->ui.popup.itc_eth)
           {
              Enm_Item_Data *id = elm_object_item_data_get(it);
-             if (id && id->dev) eina_hash_add(eth_idx, &id->dev, it);
+             if (id && id->dev_path) eina_hash_add(eth_idx, id->dev_path, it);
           }
         else if (icl == inst->ui.popup.itc_ap)
           {
@@ -1693,8 +1909,9 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
           }
         else if (icl == inst->ui.popup.itc_vpn)
           {
-             struct NM_VPN_Connection *vc = elm_object_item_data_get(it);
-             if (vc && vc->path) eina_hash_add(vpn_idx, vc->path, it);
+             Enm_Item_Data *id = elm_object_item_data_get(it);
+             if (id && id->connection_path)
+               eina_hash_add(vpn_idx, id->connection_path, it);
           }
         it = elm_genlist_item_next_get(it);
      }
@@ -1704,15 +1921,16 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
     * Keep prev pointing at the just-placed item so new rows insert
     * after their predecessor and ordering is preserved.
     * ------------------------------------------------------------------ */
-   if (eth_count > 0)
+   if (need_eth)
      {
         if (!inst->ui.popup.group_eth)
           {
-             inst->ui.popup.group_eth = elm_genlist_item_append(
-                gl, inst->ui.popup.itc_group, (void *)_("Wired"), NULL,
-                ELM_GENLIST_ITEM_GROUP, NULL, NULL);
-             elm_genlist_item_select_mode_set(inst->ui.popup.group_eth,
-                ELM_OBJECT_SELECT_MODE_DISPLAY_ONLY);
+             Elm_Object_Item *before = inst->ui.popup.group_wifi;
+
+             if (!before) before = inst->ui.popup.group_bt;
+             if (!before) before = inst->ui.popup.group_vpn;
+             inst->ui.popup.group_eth = _enm_section_group_add(
+                inst, inst->ui.popup.itc_group, (void *)_("Wired"), before);
           }
         /* prev tracks the last placed real row in this section.  While it
          * is NULL we have no real predecessor yet, so the first cache-miss
@@ -1725,22 +1943,30 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
 
         for (i = 0; i < want_n; i++)
           {
+             const char *dev_path;
+             Enm_Item_Data *id;
+
              if (desired[i].kind != ENM_ENTRY_ETHERNET) continue;
-             it = eina_hash_find(eth_idx, &desired[i].dev);
+             dev_path = desired[i].dev ? desired[i].dev->path : NULL;
+             if (!dev_path) continue;
+             it = eina_hash_find(eth_idx, dev_path);
              if (it)
                {
-                  /* Reuse: refresh nm pointer (paranoia) and re-run cbs. */
-                  Enm_Item_Data *id = elm_object_item_data_get(it);
-                  if (id) id->nm = nm;
-                  elm_genlist_item_update(it);
-                  eina_hash_del(eth_idx, &desired[i].dev, it);
+                  id = elm_object_item_data_get(it);
+                  if (id)
+                    {
+                       Eina_Bool changed =
+                          _enm_item_eth_sync(id, nm, desired[i].dev);
+
+                       if (changed) elm_genlist_item_update(it);
+                    }
+                  eina_hash_del(eth_idx, dev_path, it);
                }
              else
                {
-                  Enm_Item_Data *id = calloc(1, sizeof(*id));
+                  id = calloc(1, sizeof(*id));
                   if (!id) continue;
-                  id->nm = nm;
-                  id->dev = desired[i].dev;
+                  _enm_item_eth_sync(id, nm, desired[i].dev);
                   if (!prev)
                     it = elm_genlist_item_append(
                        gl, inst->ui.popup.itc_eth, id,
@@ -1751,35 +1977,44 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
                        gl, inst->ui.popup.itc_eth, id,
                        inst->ui.popup.group_eth, prev,
                        ELM_GENLIST_ITEM_NONE, NULL, NULL);
+                  if (!it)
+                    {
+                       _enm_item_data_free(id);
+                       continue;
+                    }
                }
              prev = it;
           }
-     }
-   else if (inst->ui.popup.group_eth)
-     {
-        /* No ethernet rows desired and no group needed.  Any leftover
-         * eth rows are picked up by the orphan pass below. */
-        elm_object_item_del(inst->ui.popup.group_eth);
-        inst->ui.popup.group_eth = NULL;
      }
 
    /* ------------------------------------------------------------------
     * Pass 3: sync wifi section.  Header is present whenever a wifi
     * adapter exists, regardless of AP count.
     * ------------------------------------------------------------------ */
-   if (_enm_has_wifi_device(nm))
+   if (need_wifi)
      {
+        if (nm->active_ap_path)
+          {
+             struct NM_Access_Point *active_ap =
+                enm_manager_find_ap(nm, nm->active_ap_path);
+
+             if (active_ap) active_ssid = active_ap->ssid;
+          }
         if (!inst->ui.popup.group_wifi)
           {
-             inst->ui.popup.group_wifi = elm_genlist_item_append(
-                gl, inst->ui.popup.itc_group_wifi, inst, NULL,
-                ELM_GENLIST_ITEM_GROUP, NULL, NULL);
-             elm_genlist_item_select_mode_set(inst->ui.popup.group_wifi,
-                ELM_OBJECT_SELECT_MODE_DISPLAY_ONLY);
+             Elm_Object_Item *before = inst->ui.popup.group_bt;
+
+             if (!before) before = inst->ui.popup.group_vpn;
+             inst->ui.popup.group_wifi_enabled = nm->wireless_enabled;
+             inst->ui.popup.group_wifi_enabled_valid = EINA_TRUE;
+             inst->ui.popup.group_wifi = _enm_section_group_add(
+                inst, inst->ui.popup.itc_group_wifi, inst, before);
           }
-        else
+        else if (!inst->ui.popup.group_wifi_enabled_valid ||
+                 inst->ui.popup.group_wifi_enabled != nm->wireless_enabled)
           {
-             /* Wireless-enabled toggle state may have flipped — refresh. */
+             inst->ui.popup.group_wifi_enabled = nm->wireless_enabled;
+             inst->ui.popup.group_wifi_enabled_valid = EINA_TRUE;
              elm_genlist_item_update(inst->ui.popup.group_wifi);
           }
         prev = NULL;
@@ -1790,29 +2025,25 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
              it = eina_hash_find(ap_idx, desired[i].label);
              if (it)
                {
-                  /* Reuse: the "best AP" pointer for this SSID may have
-                   * rotated to a stronger AP, and signal strength/security
-                   * almost certainly changed — refresh the Enm_Item_Data
-                   * fields before triggering a content/text re-fetch. */
                   Enm_Item_Data *id = elm_object_item_data_get(it);
+
                   if (id)
                     {
-                       id->nm = nm;
-                       id->ap = desired[i].ap;
-                       eina_stringshare_replace(&id->ap_path,
-                                                desired[i].ap_path);
+                       Eina_Bool changed = _enm_item_ap_sync(id, nm,
+                          desired[i].ap, desired[i].ap_path,
+                          desired[i].label, active_ssid);
+
+                       if (changed) elm_genlist_item_update(it);
                     }
-                  elm_genlist_item_update(it);
                   eina_hash_del(ap_idx, desired[i].label, it);
                }
              else
                {
                   Enm_Item_Data *id = calloc(1, sizeof(*id));
                   if (!id) continue;
-                  id->nm = nm;
-                  id->ap = desired[i].ap;
-                  id->ap_path = eina_stringshare_add(desired[i].ap_path);
-                  id->ssid = eina_stringshare_add(desired[i].label);
+                  _enm_item_ap_sync(id, nm, desired[i].ap,
+                                    desired[i].ap_path,
+                                    desired[i].label, active_ssid);
                   if (!prev)
                     it = elm_genlist_item_append(
                        gl, inst->ui.popup.itc_ap, id,
@@ -1823,56 +2054,56 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
                        gl, inst->ui.popup.itc_ap, id,
                        inst->ui.popup.group_wifi, prev,
                        ELM_GENLIST_ITEM_NONE, NULL, NULL);
+                  if (!it)
+                    {
+                       _enm_item_data_free(id);
+                       continue;
+                    }
                }
              prev = it;
           }
-     }
-   else if (inst->ui.popup.group_wifi)
-     {
-        elm_object_item_del(inst->ui.popup.group_wifi);
-        inst->ui.popup.group_wifi = NULL;
      }
 
    /* ------------------------------------------------------------------
     * Pass 4: sync bluetooth section.
     * ------------------------------------------------------------------ */
-   if (bt_count > 0 || _enm_has_bt_entries(nm))
+   if (need_bt)
      {
         if (!inst->ui.popup.group_bt)
           {
-             inst->ui.popup.group_bt = elm_genlist_item_append(
-                gl, inst->ui.popup.itc_group, (void *)_("Bluetooth"), NULL,
-                ELM_GENLIST_ITEM_GROUP, NULL, NULL);
-             elm_genlist_item_select_mode_set(inst->ui.popup.group_bt,
-                ELM_OBJECT_SELECT_MODE_DISPLAY_ONLY);
+             inst->ui.popup.group_bt = _enm_section_group_add(
+                inst, inst->ui.popup.itc_group, (void *)_("Bluetooth"),
+                inst->ui.popup.group_vpn);
           }
         prev = NULL;
 
         for (i = 0; i < want_n; i++)
           {
+             const char *bt_path;
+
              if (desired[i].kind != ENM_ENTRY_BLUETOOTH) continue;
-             it = eina_hash_find(bt_idx, desired[i].connection_path);
+             bt_path = desired[i].connection_path;
+             if (!bt_path) continue;
+             it = eina_hash_find(bt_idx, bt_path);
              if (it)
                {
                   Enm_Item_Data *id = elm_object_item_data_get(it);
+
                   if (id)
                     {
-                       id->nm = nm;
-                       id->bt = desired[i].bt;
-                       id->dev = desired[i].dev;
+                       Eina_Bool changed = _enm_item_bt_sync(id, nm,
+                          desired[i].bt, desired[i].dev);
+
+                       if (changed) elm_genlist_item_update(it);
                     }
-                  elm_genlist_item_update(it);
-                  eina_hash_del(bt_idx, desired[i].connection_path, it);
+                  eina_hash_del(bt_idx, bt_path, it);
                }
              else
                {
                   Enm_Item_Data *id = calloc(1, sizeof(*id));
                   if (!id) continue;
-                  id->nm = nm;
-                  id->bt = desired[i].bt;
-                  id->dev = desired[i].dev;
-                  id->connection_path =
-                     eina_stringshare_add(desired[i].connection_path);
+                  _enm_item_bt_sync(id, nm, desired[i].bt,
+                                    desired[i].dev);
                   if (!prev)
                     it = elm_genlist_item_append(
                        gl, inst->ui.popup.itc_bt, id,
@@ -1883,14 +2114,14 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
                        gl, inst->ui.popup.itc_bt, id,
                        inst->ui.popup.group_bt, prev,
                        ELM_GENLIST_ITEM_NONE, NULL, NULL);
+                  if (!it)
+                    {
+                       _enm_item_data_free(id);
+                       continue;
+                    }
                }
              prev = it;
           }
-     }
-   else if (inst->ui.popup.group_bt)
-     {
-        elm_object_item_del(inst->ui.popup.group_bt);
-        inst->ui.popup.group_bt = NULL;
      }
 
    /* ------------------------------------------------------------------
@@ -1901,11 +2132,8 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
 
       if (!inst->ui.popup.group_vpn)
         {
-           inst->ui.popup.group_vpn = elm_genlist_item_append(
-              gl, inst->ui.popup.itc_group_vpn, inst, NULL,
-              ELM_GENLIST_ITEM_GROUP, NULL, NULL);
-           elm_genlist_item_select_mode_set(inst->ui.popup.group_vpn,
-              ELM_OBJECT_SELECT_MODE_DISPLAY_ONLY);
+           inst->ui.popup.group_vpn = _enm_section_group_add(
+              inst, inst->ui.popup.itc_group_vpn, inst, NULL);
         }
       prev = NULL;
 
@@ -1915,21 +2143,37 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
            it = eina_hash_find(vpn_idx, vc->path);
            if (it)
              {
-                elm_genlist_item_update(it);
+                Enm_Item_Data *id = elm_object_item_data_get(it);
+
+                if (id)
+                  {
+                     Eina_Bool changed = _enm_item_vpn_sync(id, vc);
+
+                     if (changed) elm_genlist_item_update(it);
+                  }
                 eina_hash_del(vpn_idx, vc->path, it);
              }
            else
              {
+                Enm_Item_Data *id = calloc(1, sizeof(*id));
+
+                if (!id) continue;
+                _enm_item_vpn_sync(id, vc);
                 if (!prev)
                   it = elm_genlist_item_append(
-                     gl, inst->ui.popup.itc_vpn, vc,
+                     gl, inst->ui.popup.itc_vpn, id,
                      inst->ui.popup.group_vpn,
                      ELM_GENLIST_ITEM_NONE, NULL, NULL);
                 else
                   it = elm_genlist_item_insert_after(
-                     gl, inst->ui.popup.itc_vpn, vc,
+                     gl, inst->ui.popup.itc_vpn, id,
                      inst->ui.popup.group_vpn, prev,
                      ELM_GENLIST_ITEM_NONE, NULL, NULL);
+                if (!it)
+                  {
+                     _enm_item_data_free(id);
+                     continue;
+                  }
                 /* New VPN row: the genlist's "realized" smart callback
                  * will fire when the row is rendered and emit
                  * "e,pill,show".  No extra wiring needed here. */
@@ -1939,10 +2183,10 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
    }
 
    /* ------------------------------------------------------------------
-    * Pass 6: any items left in the indexes are orphans — desired set
-    * no longer contains them, so delete.  Their itc->func.del takes
-    * care of freeing Enm_Item_Data; VPN rows have del=NULL because the
-    * module owns NM_VPN_Connection lifetime.
+    * Pass 6: any items left in the indexes are orphans - desired set
+    * no longer contains them, so delete.  Their itc->func.del frees the
+    * Enm_Item_Data snapshot; action callbacks resolve live NM objects
+    * from the stored D-Bus paths.
     * ------------------------------------------------------------------ */
    itr = eina_hash_iterator_data_new(eth_idx);
    EINA_ITERATOR_FOREACH(itr, it) orphans = eina_list_append(orphans, it);
@@ -1971,6 +2215,26 @@ _enm_popup_update(struct NM_Manager *nm, E_NM_Instance *inst)
              inst->ui.popup.deselect_item = NULL;
           }
         elm_object_item_del(it);
+     }
+
+   /* Section headers go after their orphaned children.  Deleting a group
+    * item also deletes its children, so deleting the header first would
+    * leave the orphan list holding freed item pointers to delete again. */
+   if (!need_eth && inst->ui.popup.group_eth)
+     {
+        elm_object_item_del(inst->ui.popup.group_eth);
+        inst->ui.popup.group_eth = NULL;
+     }
+   if (!need_wifi && inst->ui.popup.group_wifi)
+     {
+        elm_object_item_del(inst->ui.popup.group_wifi);
+        inst->ui.popup.group_wifi = NULL;
+        inst->ui.popup.group_wifi_enabled_valid = EINA_FALSE;
+     }
+   if (!need_bt && inst->ui.popup.group_bt)
+     {
+        elm_object_item_del(inst->ui.popup.group_bt);
+        inst->ui.popup.group_bt = NULL;
      }
 
    _enm_popup_selection_sync(inst);
@@ -2092,7 +2356,7 @@ _enm_popup_new(E_NM_Instance *inst)
       _enm_itc_group_vpn_text_get, _enm_itc_group_vpn_content_get, NULL);
 
    inst->ui.popup.itc_vpn = _enm_itc_new("double_label",
-      _enm_itc_vpn_text_get, _enm_itc_vpn_content_get, NULL);
+      _enm_itc_vpn_text_get, _enm_itc_vpn_content_get, _enm_itc_item_del);
 
    /* Click signal for row tap -> connect/disconnect. Avoid using selection
     * callbacks here so already-selected active rows still react to clicks. */
@@ -2149,28 +2413,12 @@ _enm_popup_new(E_NM_Instance *inst)
 
 /* --- UI callbacks called from e_networkmanager.c -------------------------- */
 
-static Eina_Bool
-_enm_popup_update_timer_cb(void *data)
-{
-   E_NM_Module_Context *ctxt = data;
-
-   ctxt->popup_update_timer = NULL;
-   enm_mod_aps_update_now();
-   return ECORE_CALLBACK_CANCEL;
-}
-
 static void
 _enm_mod_aps_changed(struct NM_Manager *nm EINA_UNUSED)
 {
-   E_NM_Module_Context *ctxt = networkmanager_mod->data;
-
-   /* Throttle popup rebuilds: coalesce rapid AP changes into a single
-    * update after 0.5s.  Without this, NM's continuous AccessPointAdded/
-    * Removed signals during scanning cause visible flicker. */
-   if (ctxt->popup_update_timer) return;
-   ctxt->popup_update_timer = ecore_timer_add(0.5,
-                                               _enm_popup_update_timer_cb,
-                                               ctxt);
+   /* The diff update keeps rows in place, so there is no flicker to throttle
+    * away.  Refresh at once so added and removed APs appear/disappear now. */
+   enm_mod_aps_update_now();
 }
 
 void
@@ -2182,9 +2430,6 @@ enm_mod_aps_update_now(void)
 
    if (!networkmanager_mod) return;
    ctxt = networkmanager_mod->data;
-
-   /* Cancel any pending throttle timer — we are doing an immediate rebuild */
-   E_FREE_FUNC(ctxt->popup_update_timer, ecore_timer_del);
 
    if (!ctxt->nm) return;
 
@@ -2554,7 +2799,10 @@ _enm_mod_manager_update(struct NM_Manager *nm)
    _enm_connection_state_update(ctxt, nm->state);
 
    EINA_LIST_FOREACH(ctxt->instances, l, inst)
-     _enm_mod_manager_update_inst(ctxt, inst, nm, nm->state);
+     {
+        _enm_mod_manager_update_inst(ctxt, inst, nm, nm->state);
+        if (inst->popup) _enm_popup_update(nm, inst);
+     }
 
    /* Start or stop traffic monitor based on connection state */
    if (nm->state >= NM_STATE_CONNECTED_LOCAL)
@@ -2571,6 +2819,9 @@ _enm_mod_manager_inout(struct NM_Manager *nm)
    E_NM_Instance *inst;
 
    L("NM: Manager %s", nm ? "in" : "out");
+   /* Action callbacks resolve live NM objects from row paths, so close any
+    * open popup before the outgoing manager is freed. */
+   if (!nm) enm_popups_del();
    ctxt->nm = nm;
 
    EINA_LIST_FOREACH(ctxt->instances, l, inst)
@@ -2676,11 +2927,9 @@ _enm_mod_vpn_active_changed_cb(struct NM_Manager *nm)
    if (!ctxt) return;
    _enm_vpn_check_failures(nm);
    _enm_vpn_emit_shield(ctxt);
-   /* Refresh the gadget tooltip (built inside _enm_mod_manager_update_inst)
-    * so the "VPN: <name>" line tracks active-state changes. */
+   /* Refresh the gadget and any open popup rows (the popup refresh is part
+    * of _enm_mod_manager_update now). */
    _enm_mod_manager_update(nm);
-   /* And refresh the popup VPN rows (state pill, IP, disconnect button). */
-   _enm_mod_vpn_changed_cb(nm);
 }
 
 /* --- deferred VPN-active-changed notification ------------------------------ */
@@ -3396,7 +3645,6 @@ e_modapi_shutdown(E_Module *m)
    _enm_configure_registry_unregister();
    e_gadcon_provider_unregister(&_gc_class);
 
-   E_FREE_FUNC(ctxt->popup_update_timer, ecore_timer_del);
    E_FREE_FUNC(ctxt->connection_timer, ecore_timer_del);
    E_FREE_FUNC(ctxt->vpn_update_job, ecore_job_del);
    E_FREE_FUNC(ctxt->online_check, enm_online_check_free);
