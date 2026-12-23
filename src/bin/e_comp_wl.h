@@ -560,6 +560,8 @@ EINTERN void e_comp_wl_pointer_frame_send(struct wl_resource *res);
 E_API void e_comp_wl_pointer_focus_drop(E_Client *ec);
 
 E_API extern int E_EVENT_WAYLAND_GLOBAL_ADD;
+EINTERN void e_comp_wl_pointer_relative_motion_reset(void);
+EINTERN Eina_Bool e_comp_wl_pointer_relative_motion_update(int x, int y, int *dx, int *dy);
 
 E_API void e_comp_wl_grab_client_add(E_Client *ec, E_Comp_Wl_Grab_End_Cb cb);
 E_API void e_comp_wl_grab_client_del(E_Client *ec, Eina_Bool dismiss);

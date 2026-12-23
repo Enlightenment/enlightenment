@@ -321,25 +321,45 @@ static Eina_Bool
 _e_comp_cb_mouse_move(void *d EINA_UNUSED, int t EINA_UNUSED, Ecore_Event_Mouse_Move *ev)
 {
    static int x = -9999, y = -9999;
+   E_Client *ec;
+   Eina_Bool inside, changed;
+   int ev_x, ev_y;
 
    if (e_comp->comp_type != E_PIXMAP_TYPE_WL) return ECORE_CALLBACK_RENEW;
+   /* Ecore_X events from E's own XWayland connection carry window-local x/y
+    * and the canvas position in root. Use root everywhere so a motion has one
+    * coordinate space, whichever handler delivered it. */
+   ev_x = ev->root.x;
+   ev_y = ev->root.y;
+   changed = (x == -9999) || (x != ev_x) || (y != ev_y);
+   if (!changed) return ECORE_CALLBACK_RENEW;
    if (x == -9999)
-     x = ev->x, y = ev->y;
-   if ((x == ev->x) && (y == ev->y)) return ECORE_CALLBACK_RENEW;
-   if (e_client_focused_get() && (!e_comp_util_mouse_grabbed()))
+     x = ev_x, y = ev_y;
+   ec = e_client_focused_get();
+   if (ec && (!e_comp_util_mouse_grabbed()))
      {
-        if ((!e_comp->screen) || (!e_comp->screen->relative_motion))
+        inside = e_comp_object_coords_inside_input_area(ec->frame, ev_x, ev_y);
+        if (!inside)
+          e_comp_wl_pointer_relative_motion_reset();
+        else
           {
-             /* nothing on this path applies acceleration, so the
-              * unaccelerated delta is the same one */
-             e_comp_wl_extension_relative_motion_event(ecore_time_unix_get() * 1000ULL,
-               ev->x - x, ev->y - y, ev->x - x, ev->y - y);
+             int dx, dy;
+
+             if (e_comp_wl_pointer_relative_motion_update(ev_x, ev_y, &dx, &dy) &&
+                 (dx || dy) &&
+                 (!e_comp->screen || !e_comp->screen->relative_motion))
+               {
+                  /* nothing on this path applies acceleration, so the
+                   * unaccelerated delta is the same one */
+                  e_comp_wl_extension_relative_motion_event(
+                    ecore_time_unix_get() * 1000ULL, dx, dy, dx, dy);
+               }
           }
-        x = ev->x, y = ev->y;
-        if (e_comp_wl_extension_pointer_constraints_update(e_client_focused_get(), ev->x, ev->y))
+        x = ev_x, y = ev_y;
+        if (e_comp_wl_extension_pointer_constraints_update(ec, ev_x, ev_y))
           return ECORE_CALLBACK_CANCEL;
      }
-   x = ev->x, y = ev->y;
+   x = ev_x, y = ev_y;
    return e_comp_wl_grab_client_mouse_move(ev);
 }
 #endif

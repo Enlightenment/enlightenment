@@ -415,6 +415,7 @@ _e_comp_wl_mouse_out(E_Client *ec)
    }
    if (e_comp_wl->ptr.ec == ec)
      e_comp_wl->ptr.ec = NULL;
+   e_comp_wl_pointer_relative_motion_reset();
    if (!ec->comp_data) return;
 
    if (!ec->comp_data->surface) return;
@@ -425,6 +426,40 @@ _e_comp_wl_mouse_out(E_Client *ec)
      }
 
    _e_comp_wl_pointer_leave_send(ec);
+}
+
+/* The pointer position of the last motion delivered with the pointer focus.
+ * The generic backend has no raw device delta to report, so relative motion
+ * is measured from these canvas coordinates: a delta never crosses an enter
+ * or a leave, where the pointer had no focus to carry it. */
+static Evas_Coord _relative_motion_x, _relative_motion_y;
+static Eina_Bool _relative_motion_valid = EINA_FALSE;
+
+EINTERN void
+e_comp_wl_pointer_relative_motion_reset(void)
+{
+   _relative_motion_valid = EINA_FALSE;
+}
+
+EINTERN Eina_Bool
+e_comp_wl_pointer_relative_motion_update(int x, int y, int *dx, int *dy)
+{
+   Eina_Bool valid = _relative_motion_valid;
+
+   if (valid)
+     {
+        *dx = x - _relative_motion_x;
+        *dy = y - _relative_motion_y;
+     }
+   else
+     {
+        *dx = 0;
+        *dy = 0;
+     }
+   _relative_motion_x = x;
+   _relative_motion_y = y;
+   _relative_motion_valid = EINA_TRUE;
+   return valid;
 }
 
 /* xdg_toplevel.move and .resize: the surface "will lose the focus of the
@@ -440,6 +475,7 @@ e_comp_wl_pointer_focus_drop(E_Client *ec)
     * leave for one of its other surfaces would name the wrong one. */
    if (e_comp_wl->ptr.ec != ec) return;
    e_comp_wl->ptr.ec = NULL;
+   e_comp_wl_pointer_relative_motion_reset();
    _e_comp_wl_pointer_leave_send(ec);
 }
 

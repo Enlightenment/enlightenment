@@ -48,6 +48,7 @@ foreach p: [
   '../../protocol/input-method-unstable-v2.xml',
   '../../protocol/virtual-keyboard-unstable-v1.xml',
   '@0@/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml'.format(dir_wayland_protocols),
+  '@0@/unstable/relative-pointer/relative-pointer-unstable-v1.xml'.format(dir_wayland_protocols),
 ]
   test_proto_src += gen_scanner_client.process(p)
   test_proto_src += gen_scanner_impl.process(p)
@@ -110,6 +111,7 @@ wl_protocol_tests = [
   ['client-move', 'test_client_move.c'],
   ['resize-buffer-leads', 'test_resize_buffer_leads.c'],
   ['pointer-frame', 'test_pointer_frame.c'],
+  ['relative-pointer', 'test_relative_pointer.c'],
   ['surface-unmap', 'test_surface_unmap.c'],
   ['pointer-focus', 'test_pointer_focus.c'],
   ['subsurface-position', 'test_subsurface_position.c'],
